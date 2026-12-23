@@ -60,6 +60,9 @@ HireProAI/
 
 └── 3.jpeg
 
+## 🔐 API Key Setup
+
+For local development, set `GOOGLE_API_KEY` in a `.env` file in the project root. For Streamlit Community Cloud, add `GOOGLE_API_KEY = "your-key"` under the app's **Settings → Secrets**. Do not commit `.env` or your API key.
 
 ---
 

@@ -36,9 +36,18 @@ div[data-testid="stMetricValue"] {
 # -------------------------------------------------
 load_dotenv()
 
-if "GOOGLE_API_KEY" not in os.environ:
-    st.error("Please set GOOGLE_API_KEY in .env file")
+google_api_key = os.getenv("GOOGLE_API_KEY")
+if not google_api_key:
+    try:
+        google_api_key = st.secrets["GOOGLE_API_KEY"]
+    except (FileNotFoundError, KeyError):
+        google_api_key = None
+
+if not google_api_key:
+    st.error("Set GOOGLE_API_KEY in your local .env file or Streamlit app secrets.")
     st.stop()
+
+os.environ["GOOGLE_API_KEY"] = google_api_key
 
 # -------------------------------------------------
 # LLM INIT
