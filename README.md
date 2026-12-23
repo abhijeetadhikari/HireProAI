@@ -11,6 +11,7 @@ A sophisticated multi-agent recruitment pipeline built with **LangGraph**, **Goo
 - ⚖️ **Hybrid Scorer** — Ranks candidates using a weighted formula: $60\%$ Skills + $30\%$ Experience + $10\%$ Education.
 - 💡 **AI Insights** — Generates 3 concise bullet points explaining why a candidate stands out.
 - 💬 **Interview Architect** — Crafts 5 tailored technical questions based on the candidate's background.
+- 📊 **Candidate Reports** — Filter and compare candidates, then download results as CSV or PDF.
 
 ---
 
@@ -23,6 +24,7 @@ A sophisticated multi-agent recruitment pipeline built with **LangGraph**, **Goo
 | [Google Gemini 2.5 Flash](https://ai.google.dev/) | LLM powering extraction and reasoning |
 | [Pydantic](https://docs.pydantic.dev/) | Structured data validation |
 | [PyPDF2](https://pypdf2.readthedocs.io/) | PDF text extraction engine |
+| [ReportLab](https://www.reportlab.com/) | PDF report generation |
 
 ---
 

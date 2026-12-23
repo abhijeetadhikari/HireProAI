@@ -1,11 +1,19 @@
-import streamlit as st
+import csv
+import io
 import os
+from html import escape
 from dotenv import load_dotenv
 from typing import TypedDict, List
+from uuid import uuid4
 from pydantic import BaseModel
 from langgraph.graph import StateGraph
 from langchain_google_genai import ChatGoogleGenerativeAI
 from PyPDF2 import PdfReader
+from reportlab.lib import colors
+from reportlab.lib.pagesizes import letter
+from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
+from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer
+import streamlit as st
 
 # -------------------------------------------------
 # PAGE CONFIG
@@ -189,6 +197,106 @@ def extract_text_from_file(file):
         return file.read().decode("utf-8")
 
 
+EXPORT_FIELDS = [
+    "Candidate",
+    "Source file",
+    "Role",
+    "Match score (%)",
+    "Skill score (%)",
+    "Experience score (%)",
+    "Experience (years)",
+    "Education",
+    "Matched skills",
+    "Missing skills",
+]
+
+
+def candidate_export_rows(candidates):
+    rows = []
+    for candidate in candidates:
+        resume = candidate["resume_data"]
+        match = candidate["match_result"]
+        job = candidate["jd_data"]
+        rows.append({
+            "Candidate": resume["name"],
+            "Source file": candidate.get("source_file", ""),
+            "Role": job["role"],
+            "Match score (%)": candidate["final_score"],
+            "Skill score (%)": match["skill_match_score"],
+            "Experience score (%)": match["experience_match_score"],
+            "Experience (years)": resume["experience_years"],
+            "Education": resume["education"],
+            "Matched skills": ", ".join(match["matched_skills"]),
+            "Missing skills": ", ".join(match["missing_skills"]),
+        })
+    return rows
+
+
+def build_csv_export(candidates):
+    output = io.StringIO(newline="")
+    writer = csv.DictWriter(output, fieldnames=EXPORT_FIELDS)
+    writer.writeheader()
+    writer.writerows(candidate_export_rows(candidates))
+    return output.getvalue().encode("utf-8-sig")
+
+
+def build_pdf_export(candidates):
+    output = io.BytesIO()
+    styles = getSampleStyleSheet()
+    title_style = ParagraphStyle(
+        "ReportTitle",
+        parent=styles["Title"],
+        textColor=colors.HexColor("#0f172a"),
+    )
+    heading_style = ParagraphStyle(
+        "CandidateHeading",
+        parent=styles["Heading2"],
+        textColor=colors.HexColor("#0f172a"),
+        spaceBefore=8,
+        spaceAfter=6,
+    )
+    body_style = ParagraphStyle(
+        "CandidateDetails",
+        parent=styles["BodyText"],
+        spaceAfter=6,
+        leading=14,
+    )
+    story = [
+        Paragraph("HireProAI Candidate Results", title_style),
+        Paragraph(f"{len(candidates)} candidates", styles["Normal"]),
+        Spacer(1, 16),
+    ]
+
+    for row in candidate_export_rows(candidates):
+        story.append(Paragraph(
+            f"{escape(str(row['Candidate']))} - {row['Match score (%)']}%",
+            heading_style,
+        ))
+        for field in EXPORT_FIELDS[1:]:
+            value = escape(str(row[field])).replace("\n", "<br/>") or "-"
+            story.append(Paragraph(f"<b>{escape(field)}:</b> {value}", body_style))
+        story.append(Spacer(1, 10))
+
+    document = SimpleDocTemplate(
+        output,
+        pagesize=letter,
+        rightMargin=42,
+        leftMargin=42,
+        topMargin=42,
+        bottomMargin=42,
+        title="HireProAI Candidate Results",
+    )
+    document.build(story)
+    return output.getvalue()
+
+
+def get_cached_summary(candidate, key, prompt):
+    summaries = candidate.setdefault("summaries", {})
+    if key not in summaries:
+        summaries[key] = llm.invoke(prompt).content
+    return summaries[key]
+
+
 # -------------------------------------------------
 # UI
 # -------------------------------------------------
@@ -230,6 +338,8 @@ if st.button("Evaluate Candidates 🚀"):
 
         output = app_graph.invoke(state)
         output["final_score"] = compute_final_score(output)
+        output["candidate_id"] = uuid4().hex
+        output["source_file"] = file.name
         results.append(output)
 
     ranked_candidates = sorted(
@@ -251,50 +361,157 @@ if st.button("Evaluate Candidates 🚀"):
 if st.session_state.ranked_candidates:
 
     ranked_candidates = st.session_state.ranked_candidates
-    top_candidate = ranked_candidates[0]
 
     st.subheader("🏆 Candidate Ranking Dashboard")
 
-    for i, candidate in enumerate(ranked_candidates, 1):
-
-        name = candidate["resume_data"]["name"]
-        score = candidate["final_score"]
-        matched = candidate["match_result"]["matched_skills"]
-        missing = candidate["match_result"]["missing_skills"]
-
-        st.markdown(f"### 🥇 Rank {i}: {name}" if i == 1 else f"### Rank {i}: {name}")
-        st.metric("Selection Match Percentage", f"{score}%")
-
-        st.write("**Matched Skills:**", ", ".join(matched))
-        st.write("**Missing Skills:**", ", ".join(missing))
-
-        # AI Strength Summary
-        summary = llm.invoke(
-            f"Give 3 concise bullet points explaining what is impressive about this candidate for the role.\nCandidate:{candidate}"
+    filter_columns = st.columns([1.3, 1, 1.5])
+    with filter_columns[0]:
+        candidate_search = st.text_input("Search name or source file")
+    with filter_columns[1]:
+        minimum_score = st.slider("Minimum match score", 0, 100, 0)
+    available_skills = sorted({
+        skill
+        for candidate in ranked_candidates
+        for skill in candidate["match_result"]["matched_skills"]
+    }, key=str.casefold)
+    with filter_columns[2]:
+        selected_skills = st.multiselect(
+            "Filter by matched skills (any)",
+            options=available_skills,
         )
-        st.write("**Why This Candidate Stands Out:**")
-        st.write(summary.content)
 
-        st.markdown("---")
-
-    # -------------------------------------------------
-    # SELECTED CANDIDATE
-    # -------------------------------------------------
-    st.subheader("📌 Selected Candidate Summary")
-
-    st.success(f"{top_candidate['resume_data']['name']} selected with {top_candidate['final_score']}% match")
-
-    abilities_summary = llm.invoke(
-        f"Explain in a professional short paragraph why this candidate is ideal for the role.\nCandidate:{top_candidate}"
+    search_term = candidate_search.casefold().strip()
+    selected_skill_set = {skill.casefold() for skill in selected_skills}
+    filtered_candidates = [
+        candidate
+        for candidate in ranked_candidates
+        if candidate["final_score"] >= minimum_score
+        and (
+            not search_term
+            or search_term in candidate["resume_data"]["name"].casefold()
+            or search_term in candidate.get("source_file", "").casefold()
+        )
+        and (
+            not selected_skill_set
+            or selected_skill_set.intersection(
+                skill.casefold()
+                for skill in candidate["match_result"]["matched_skills"]
+            )
+        )
+    ]
+    st.caption(
+        f"Showing {len(filtered_candidates)} of {len(ranked_candidates)} candidates. "
+        "Downloads include only candidates matching these filters."
     )
 
-    st.write(abilities_summary.content)
+    if not filtered_candidates:
+        st.info("No candidates match the selected filters.")
+    else:
+        csv_data = build_csv_export(filtered_candidates)
+        pdf_data = build_pdf_export(filtered_candidates)
+        download_columns = st.columns(2)
+        with download_columns[0]:
+            st.download_button(
+                "Download filtered results (CSV)",
+                data=csv_data,
+                file_name="hireproai_candidates.csv",
+                mime="text/csv",
+                width="stretch",
+            )
+        with download_columns[1]:
+            st.download_button(
+                "Download filtered results (PDF)",
+                data=pdf_data,
+                file_name="hireproai_candidates.pdf",
+                mime="application/pdf",
+                width="stretch",
+            )
 
-    # -------------------------------------------------
-    # INTERVIEW PLAN
-    # -------------------------------------------------
-    st.subheader("💬 Interview Questions Plan")
+        for candidate in ranked_candidates:
+            candidate.setdefault("candidate_id", uuid4().hex)
+            candidate.setdefault("source_file", "")
+        candidates_by_id = {
+            candidate["candidate_id"]: candidate
+            for candidate in filtered_candidates
+        }
+        compare_key = "compare_candidate_ids"
+        if compare_key in st.session_state:
+            st.session_state[compare_key] = [
+                candidate_id
+                for candidate_id in st.session_state[compare_key]
+                if candidate_id in candidates_by_id
+            ]
+        selected_candidate_ids = st.multiselect(
+            "Compare candidates (select up to 3)",
+            options=list(candidates_by_id),
+            format_func=lambda candidate_id: (
+                f"{candidates_by_id[candidate_id]['resume_data']['name']} "
+                f"({candidates_by_id[candidate_id].get('source_file', '')})"
+            ),
+            max_selections=3,
+            key=compare_key,
+        )
+        if selected_candidate_ids:
+            st.subheader("Candidate comparison")
+            comparison_rows = []
+            for candidate_id in selected_candidate_ids:
+                candidate = candidates_by_id[candidate_id]
+                resume = candidate["resume_data"]
+                match = candidate["match_result"]
+                comparison_rows.append({
+                    "Candidate": resume["name"],
+                    "Source file": candidate.get("source_file", ""),
+                    "Match score (%)": candidate["final_score"],
+                    "Skill score (%)": match["skill_match_score"],
+                    "Experience score (%)": match["experience_match_score"],
+                    "Experience (years)": resume["experience_years"],
+                    "Education": resume["education"],
+                    "Matched skills": ", ".join(match["matched_skills"]),
+                    "Missing skills": ", ".join(match["missing_skills"]),
+                })
+            st.dataframe(comparison_rows, hide_index=True, width="stretch")
 
-    with st.expander("Click to View AI-Generated Interview Questions"):
-        for idx, q in enumerate(top_candidate["interview_questions"]["questions"], 1):
-            st.write(f"{idx}. {q}")
+        st.markdown("---")
+        for i, candidate in enumerate(filtered_candidates, 1):
+            name = candidate["resume_data"]["name"]
+            score = candidate["final_score"]
+            matched = candidate["match_result"]["matched_skills"]
+            missing = candidate["match_result"]["missing_skills"]
+
+            title = f"🥇 Rank {i}: {name}" if i == 1 else f"Rank {i}: {name}"
+            st.markdown(f"### {title}")
+            st.metric("Selection Match Percentage", f"{score}%")
+            st.write("**Matched Skills:**", ", ".join(matched))
+            st.write("**Missing Skills:**", ", ".join(missing))
+
+            summary = get_cached_summary(
+                candidate,
+                "strength",
+                "Give 3 concise bullet points explaining what is impressive "
+                f"about this candidate for the role.\nCandidate:{candidate}",
+            )
+            st.write("**Why This Candidate Stands Out:**")
+            st.write(summary)
+            st.markdown("---")
+
+        top_candidate = filtered_candidates[0]
+        st.subheader("📌 Selected Candidate Summary")
+        st.success(
+            f"{top_candidate['resume_data']['name']} selected with "
+            f"{top_candidate['final_score']}% match"
+        )
+        abilities_summary = get_cached_summary(
+            top_candidate,
+            "role_fit",
+            "Explain in a professional short paragraph why this candidate "
+            f"is ideal for the role.\nCandidate:{top_candidate}",
+        )
+        st.write(abilities_summary)
+
+        st.subheader("💬 Interview Questions Plan")
+        with st.expander("Click to View AI-Generated Interview Questions"):
+            for idx, question in enumerate(
+                top_candidate["interview_questions"]["questions"],
+                1,
+            ):
+                st.write(f"{idx}. {question}")

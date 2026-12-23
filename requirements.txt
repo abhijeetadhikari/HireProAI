@@ -4,3 +4,5 @@ langchain-google-genai
 pydantic
 python-dotenv
 PyPDF2
+reportlab<5
+reportlab
