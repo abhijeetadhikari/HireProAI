@@ -1,6 +1,6 @@
-# 🏢 HireGenAI — AI Hiring Intelligence Platform
+# 🏢 HireProAI — AI Hiring Intelligence Platform
 
-A sophisticated multi-agent recruitment pipeline built with **LangGraph**, **Google Gemini 2.5 Flash**, and **Streamlit**. **HireGenAI** automates talent acquisition by parsing resumes, analyzing job descriptions, and generating personalized interview strategies.
+A sophisticated multi-agent recruitment pipeline built with **LangGraph**, **Google Gemini 2.5 Flash**, and **Streamlit**. **HireProAI** automates talent acquisition by parsing resumes, analyzing job descriptions, and generating personalized interview strategies.
 
 ---
 
@@ -49,7 +49,7 @@ The system uses a sequential **StateGraph** to ensure data flows accurately:
 
 ## 📁 Project Structure
 
-HireGenAI/
+HireProAI/
 │
 ├── app.py               # Main application & LangGraph logic
 ├── requirements.txt     # Python dependencies

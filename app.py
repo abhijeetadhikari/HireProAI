@@ -183,7 +183,7 @@ def extract_text_from_file(file):
 # -------------------------------------------------
 # UI
 # -------------------------------------------------
-st.title("🏢✨ HireGenAI — AI Hiring Intelligence Platform")
+st.title("🏢✨ HireProAI — AI Hiring Intelligence Platform")
 
 uploaded_files = st.file_uploader(
     "Upload Resume Files (PDF or TXT)",
