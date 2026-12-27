@@ -1,0 +1,98 @@
+import re
+from typing import Any, Dict, List, Optional, Set
+
+
+_EDUCATION_LEVELS = (
+    (5, ("phd", "ph d", "doctorate", "doctoral")),
+    (4, (
+        "master", "masters", "ms", "m s", "msc", "m sc", "mba", "ma",
+        "m a", "meng", "m eng",
+    )),
+    (3, (
+        "bachelor", "bachelors", "bs", "b s", "bsc", "b sc", "ba",
+        "b a", "beng", "b eng", "undergraduate",
+    )),
+    (2, ("associate", "associates")),
+    (1, ("high school", "secondary school", "ged")),
+)
+
+
+def _normalized_text(value: str) -> str:
+    return re.sub(r"\s+", " ", value.casefold()).strip()
+
+
+def _education_level(value: str) -> Optional[int]:
+    value = re.sub(r"['’]s\b", "s", value.casefold())
+    normalized = f" {re.sub(r'[^a-z0-9]+', ' ', value).strip()} "
+    for level, terms in _EDUCATION_LEVELS:
+        if any(f" {term} " in normalized for term in terms):
+            return level
+    return None
+
+
+def score_candidate(
+    resume_data: Dict[str, Any],
+    jd_data: Dict[str, Any],
+) -> Dict[str, Any]:
+    resume_skills: Set[str] = {
+        _normalized_text(skill) for skill in resume_data["skills"]
+    }
+    required_skills: List[str] = list(dict.fromkeys(
+        skill.strip() for skill in jd_data["required_skills"] if skill.strip()
+    ))
+    matched_skills = [
+        skill for skill in required_skills
+        if _normalized_text(skill) in resume_skills
+    ]
+    missing_skills = [
+        skill for skill in required_skills
+        if _normalized_text(skill) not in resume_skills
+    ]
+    skill_score = (
+        100 * len(matched_skills) / len(required_skills)
+        if required_skills else 0
+    )
+
+    minimum_experience = jd_data["min_experience"]
+    candidate_experience = resume_data["experience_years"]
+    experience_score = (
+        min(100, max(0, 100 * candidate_experience / minimum_experience))
+        if minimum_experience > 0 else 100
+    )
+
+    education_requirement = jd_data["education_requirement"].strip()
+    required_education_level = _education_level(education_requirement)
+    candidate_education_level = _education_level(resume_data["education"])
+    if not education_requirement:
+        education_score = 0
+        education_score_note = "No explicit education requirement; education does not affect the score."
+    elif required_education_level is None:
+        education_score = 0
+        education_score_note = "Education requirement level was not recognized; no education points awarded."
+    elif candidate_education_level is None:
+        education_score = 0
+        education_score_note = "Candidate education level was not recognized; no education points awarded."
+    elif candidate_education_level >= required_education_level:
+        education_score = 100
+        education_score_note = "Candidate meets or exceeds the stated education level."
+    else:
+        education_score = 0
+        education_score_note = "Candidate does not meet the stated education level."
+
+    return {
+        "skill_match_score": round(skill_score, 2),
+        "experience_match_score": round(experience_score, 2),
+        "education_match_score": education_score,
+        "matched_skills": matched_skills,
+        "missing_skills": missing_skills,
+        "education_score_note": education_score_note,
+    }
+
+
+def calculate_final_score(match_result: Dict[str, Any]) -> float:
+    return round(
+        0.6 * match_result["skill_match_score"]
+        + 0.3 * match_result["experience_match_score"]
+        + 0.1 * match_result["education_match_score"],
+        2,
+    )

@@ -8,7 +8,7 @@ A sophisticated multi-agent recruitment pipeline built with **LangGraph**, **Goo
 
 - 📄 **Resume Parser** — Extracts structured data (Skills, Experience, Education) from PDF/TXT files.
 - 🎯 **JD Analyzer** — Breaks down job descriptions into required skills and minimum experience.
-- ⚖️ **Hybrid Scorer** — Ranks candidates using a weighted formula: $60\%$ Skills + $30\%$ Experience + $10\%$ Education.
+- ⚖️ **Deterministic Scorer** — Calculates a weighted score: 60% skills + 30% experience + 10% education. Skill points use exact case-insensitive matches against required skills (0 if none are listed); experience points scale to the stated minimum and cap at 100% (100 if no minimum is stated); education points are awarded only when an explicitly required degree level is recognized and met. With no explicit education requirement, education contributes 0. The score breakdown and education explanation appear in the UI and downloads.
 - 💡 **AI Insights** — Generates 3 concise bullet points explaining why a candidate stands out.
 - 💬 **Interview Architect** — Crafts 5 tailored technical questions based on the candidate's background.
 - 📊 **Candidate Reports** — Filter and compare candidates, then download results as CSV or PDF.

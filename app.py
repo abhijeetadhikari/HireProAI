@@ -5,7 +5,7 @@ from html import escape
 from dotenv import load_dotenv
 from typing import TypedDict, List
 from uuid import uuid4
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from langgraph.graph import StateGraph
 from langchain_google_genai import ChatGoogleGenerativeAI
 from PyPDF2 import PdfReader
@@ -14,6 +14,7 @@ from reportlab.lib.pagesizes import letter
 from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
 from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer
 import streamlit as st
+from scoring import calculate_final_score, score_candidate
 
 # -------------------------------------------------
 # PAGE CONFIG
@@ -71,22 +72,15 @@ llm = ChatGoogleGenerativeAI(
 class ResumeData(BaseModel):
     name: str
     skills: List[str]
-    experience_years: float
+    experience_years: float = Field(ge=0)
     education: str
 
 
 class JDData(BaseModel):
     required_skills: List[str]
-    min_experience: float
+    min_experience: float = Field(ge=0)
     role: str
-
-
-class MatchResult(BaseModel):
-    skill_match_score: float
-    experience_match_score: float
-    overall_score: float
-    matched_skills: List[str]
-    missing_skills: List[str]
+    education_requirement: str
 
 
 class InterviewQuestions(BaseModel):
@@ -119,23 +113,19 @@ def resume_parser(state: HiringState):
 def jd_analyzer(state: HiringState):
     structured_llm = llm.with_structured_output(JDData)
     result = structured_llm.invoke(
-        f"Extract structured job requirements from:\n{state['jd_text']}"
+        "Extract structured job requirements from the job description below. "
+        "Set education_requirement to the explicitly stated minimum education "
+        "level, or an empty string if there is no explicit minimum. Do not infer "
+        "an education requirement.\n"
+        f"{state['jd_text']}"
     )
     return {"jd_data": result.model_dump()}
 
 
 def matching_agent(state: HiringState):
-    structured_llm = llm.with_structured_output(MatchResult)
-    result = structured_llm.invoke(
-        f"""
-        Resume Data: {state['resume_data']}
-        Job Data: {state['jd_data']}
-
-        Calculate skill match score, experience match score,
-        overall score, matched skills and missing skills.
-        """
-    )
-    return {"match_result": result.model_dump()}
+    return {
+        "match_result": score_candidate(state["resume_data"], state["jd_data"])
+    }
 
 
 def interview_agent(state: HiringState):
@@ -170,17 +160,10 @@ builder.set_finish_point("interview_agent")
 app_graph = builder.compile()
 
 # -------------------------------------------------
-# HYBRID SCORE
+# DETERMINISTIC SCORE
 # -------------------------------------------------
 def compute_final_score(candidate):
-    skill_score = candidate["match_result"]["skill_match_score"]
-    exp_score = candidate["match_result"]["experience_match_score"]
-
-    education = candidate["resume_data"]["education"].lower()
-    edu_bonus = 10 if "ai" in education or "ml" in education else 0
-
-    final_score = (0.6 * skill_score) + (0.3 * exp_score) + (0.1 * edu_bonus)
-    return round(final_score, 2)
+    return calculate_final_score(candidate["match_result"])
 
 
 # -------------------------------------------------
@@ -204,6 +187,8 @@ EXPORT_FIELDS = [
     "Match score (%)",
     "Skill score (%)",
     "Experience score (%)",
+    "Education score (%)",
+    "Education score note",
     "Experience (years)",
     "Education",
     "Matched skills",
@@ -224,6 +209,8 @@ def candidate_export_rows(candidates):
             "Match score (%)": candidate["final_score"],
             "Skill score (%)": match["skill_match_score"],
             "Experience score (%)": match["experience_match_score"],
+            "Education score (%)": match["education_match_score"],
+            "Education score note": match["education_score_note"],
             "Experience (years)": resume["experience_years"],
             "Education": resume["education"],
             "Matched skills": ", ".join(match["matched_skills"]),
@@ -464,6 +451,8 @@ if st.session_state.ranked_candidates:
                     "Match score (%)": candidate["final_score"],
                     "Skill score (%)": match["skill_match_score"],
                     "Experience score (%)": match["experience_match_score"],
+                    "Education score (%)": match["education_match_score"],
+                    "Education score note": match["education_score_note"],
                     "Experience (years)": resume["experience_years"],
                     "Education": resume["education"],
                     "Matched skills": ", ".join(match["matched_skills"]),
@@ -481,6 +470,12 @@ if st.session_state.ranked_candidates:
             title = f"🥇 Rank {i}: {name}" if i == 1 else f"Rank {i}: {name}"
             st.markdown(f"### {title}")
             st.metric("Selection Match Percentage", f"{score}%")
+            st.caption(
+                f"Score breakdown — Skills: {candidate['match_result']['skill_match_score']}% "
+                f"(60%), Experience: {candidate['match_result']['experience_match_score']}% "
+                f"(30%), Education: {candidate['match_result']['education_match_score']}% "
+                f"(10%). {candidate['match_result']['education_score_note']}"
+            )
             st.write("**Matched Skills:**", ", ".join(matched))
             st.write("**Missing Skills:**", ", ".join(missing))
 
