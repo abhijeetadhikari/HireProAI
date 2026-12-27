@@ -9,6 +9,8 @@ A sophisticated multi-agent recruitment pipeline built with **LangGraph**, **Goo
 - 📄 **Resume Parser** — Extracts structured data (Skills, Experience, Education) from PDF/TXT files.
 - 🎯 **JD Analyzer** — Breaks down job descriptions into required skills and minimum experience.
 - ⚖️ **Deterministic Scorer** — Calculates a weighted score: 60% skills + 30% experience + 10% education. Skill points use exact case-insensitive matches against required skills (0 if none are listed); experience points scale to the stated minimum and cap at 100% (100 if no minimum is stated); education points are awarded only when an explicitly required degree level is recognized and met. With no explicit education requirement, education contributes 0. The score breakdown and education explanation appear in the UI and downloads.
+- 👥 **Human Review** — Review and edit extracted job criteria and candidate details before scoring. Skill results show matching resume excerpts when found; a required skill not found in the text is not proof that a candidate lacks it.
+- ⚠️ **Advisory Only** — Rankings are not hiring decisions and must not be used for automatic rejection or as the sole basis for hiring. This project has not undergone a fairness evaluation; validate it with appropriately governed data before relying on its scores.
 - 💡 **AI Insights** — Generates 3 concise bullet points explaining why a candidate stands out.
 - 💬 **Interview Architect** — Crafts 5 tailored technical questions based on the candidate's background.
 - 📊 **Candidate Reports** — Filter and compare candidates, then download results as CSV or PDF.
@@ -30,21 +32,21 @@ A sophisticated multi-agent recruitment pipeline built with **LangGraph**, **Goo
 
 ## 🧠 Agent Pipeline
 
-The system uses a sequential **StateGraph** to ensure data flows accurately:
+The system extracts details, pauses for recruiter review, and then runs a **StateGraph** for scoring and interview planning:
 
 [Resume & JD Input]
 │
 ▼
-[Resume Parser Node] ──► Structured JSON Data
+[Resume Parser + JD Analyzer] ──► Structured Data for Human Review
 │
 ▼
-[JD Analyzer Node]   ──► Extraction of Requirements
+[Recruiter Reviews / Corrects Details]
 │
 ▼
-[Matching Agent]     ──► Calculates Match & Missing Skills
+[Deterministic Scorer] ──► Advisory Score + Skill Evidence
 │
 ▼
-[Interview Agent]    ──► Generates 5 Custom Questions
+[Interview Agent] ──► Generates 5 Custom Questions
 
 
 ---

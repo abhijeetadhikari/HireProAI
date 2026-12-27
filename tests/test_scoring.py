@@ -1,6 +1,6 @@
 import unittest
 
-from scoring import calculate_final_score, score_candidate
+from scoring import calculate_final_score, find_skill_evidence, score_candidate
 
 
 class CandidateScoringTests(unittest.TestCase):
@@ -68,6 +68,16 @@ class CandidateScoringTests(unittest.TestCase):
 
         self.assertEqual(result["skill_match_score"], 0)
         self.assertEqual(result["experience_match_score"], 100)
+
+    def test_skill_evidence_returns_source_excerpt_or_none(self):
+        source = "Experience:\nBuilt internal tools with Python and SQL.\n"
+
+        self.assertEqual(
+            find_skill_evidence(source, "python"),
+            "Built internal tools with Python and SQL.",
+        )
+        self.assertIsNone(find_skill_evidence(source, "Java"))
+        self.assertIsNone(find_skill_evidence("Candidate has relevant experience.", "R"))
 
 
 if __name__ == "__main__":

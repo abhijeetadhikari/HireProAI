@@ -1,6 +1,7 @@
 import csv
 import io
 import os
+import re
 from html import escape
 from dotenv import load_dotenv
 from typing import TypedDict, List
@@ -14,7 +15,7 @@ from reportlab.lib.pagesizes import letter
 from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
 from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer
 import streamlit as st
-from scoring import calculate_final_score, score_candidate
+from scoring import calculate_final_score, find_skill_evidence, score_candidate
 
 # -------------------------------------------------
 # PAGE CONFIG
@@ -142,18 +143,14 @@ def interview_agent(state: HiringState):
 
 
 # -------------------------------------------------
-# GRAPH
+# REVIEWED CANDIDATE GRAPH
 # -------------------------------------------------
 builder = StateGraph(HiringState)
 
-builder.add_node("resume_parser", resume_parser)
-builder.add_node("jd_analyzer", jd_analyzer)
 builder.add_node("matching_agent", matching_agent)
 builder.add_node("interview_agent", interview_agent)
 
-builder.set_entry_point("resume_parser")
-builder.add_edge("resume_parser", "jd_analyzer")
-builder.add_edge("jd_analyzer", "matching_agent")
+builder.set_entry_point("matching_agent")
 builder.add_edge("matching_agent", "interview_agent")
 builder.set_finish_point("interview_agent")
 
@@ -184,6 +181,7 @@ EXPORT_FIELDS = [
     "Candidate",
     "Source file",
     "Role",
+    "Decision status",
     "Match score (%)",
     "Skill score (%)",
     "Experience score (%)",
@@ -206,6 +204,7 @@ def candidate_export_rows(candidates):
             "Candidate": resume["name"],
             "Source file": candidate.get("source_file", ""),
             "Role": job["role"],
+            "Decision status": "Advisory only; human review required",
             "Match score (%)": candidate["final_score"],
             "Skill score (%)": match["skill_match_score"],
             "Experience score (%)": match["experience_match_score"],
@@ -288,58 +287,225 @@ def get_cached_summary(candidate, key, prompt):
 # UI
 # -------------------------------------------------
 st.title("🏢✨ HireProAI — AI Hiring Intelligence Platform")
+st.warning(
+    "Decision support only: review the source evidence and corrected details "
+    "before using a score. Do not use scores for automatic rejection or as the "
+    "sole basis for hiring. This project has not undergone a fairness evaluation; "
+    "validate it for bias with appropriately governed data before relying on scores."
+)
+
+if "ranked_candidates" not in st.session_state:
+    st.session_state.ranked_candidates = None
+if "pending_review" not in st.session_state:
+    st.session_state.pending_review = None
 
 uploaded_files = st.file_uploader(
     "Upload Resume Files (PDF or TXT)",
     type=["pdf", "txt"],
-    accept_multiple_files=True
+    accept_multiple_files=True,
+    disabled=bool(st.session_state.pending_review),
 )
 
-jd_text = st.text_area("Job Description", height=200)
-
-if "ranked_candidates" not in st.session_state:
-    st.session_state.ranked_candidates = None
+jd_text = st.text_area(
+    "Job Description",
+    height=200,
+    disabled=bool(st.session_state.pending_review),
+)
 
 # -------------------------------------------------
-# EVALUATE BUTTON
+# EXTRACT FOR HUMAN REVIEW
 # -------------------------------------------------
-if st.button("Evaluate Candidates 🚀"):
-
+if st.button(
+    "Extract details for review",
+    disabled=bool(st.session_state.pending_review),
+):
     if not uploaded_files:
         st.warning("Please upload at least one resume.")
-        st.stop()
-
-    results = []
-
-    for file in uploaded_files:
-        resume_text = extract_text_from_file(file)
-
-        state = {
-            "resume_text": resume_text,
+    elif not jd_text.strip():
+        st.warning("Enter a job description before extracting candidate details.")
+    else:
+        jd_state = {
+            "resume_text": "",
             "jd_text": jd_text,
             "resume_data": {},
             "jd_data": {},
             "match_result": {},
-            "interview_questions": {}
+            "interview_questions": {},
         }
+        extracted_jd = jd_analyzer(jd_state)["jd_data"]
+        pending_candidates = []
 
-        output = app_graph.invoke(state)
-        output["final_score"] = compute_final_score(output)
-        output["candidate_id"] = uuid4().hex
-        output["source_file"] = file.name
-        results.append(output)
+        for file in uploaded_files:
+            resume_text = extract_text_from_file(file)
+            resume_state = {
+                **jd_state,
+                "resume_text": resume_text,
+            }
+            extracted_resume = resume_parser(resume_state)["resume_data"]
+            candidate_id = uuid4().hex
+            pending_candidates.append({
+                "candidate_id": candidate_id,
+                "source_file": file.name,
+                "resume_text": resume_text,
+                "resume_data": extracted_resume,
+            })
+            st.session_state[f"review_name_{candidate_id}"] = extracted_resume["name"]
+            st.session_state[f"review_skills_{candidate_id}"] = "\n".join(
+                extracted_resume["skills"]
+            )
+            st.session_state[f"review_experience_{candidate_id}"] = float(
+                extracted_resume["experience_years"]
+            )
+            st.session_state[f"review_education_{candidate_id}"] = extracted_resume["education"]
 
-    ranked_candidates = sorted(
-        results,
-        key=lambda x: (
-            x["final_score"],
-            len(x["match_result"]["matched_skills"]),
-            x["resume_data"]["experience_years"]
-        ),
-        reverse=True
+        st.session_state.pending_review = {
+            "candidates": pending_candidates,
+            "jd_data": extracted_jd,
+        }
+        st.session_state.ranked_candidates = None
+        st.session_state.review_role = extracted_jd["role"]
+        st.session_state.review_required_skills = "\n".join(
+            extracted_jd["required_skills"]
+        )
+        st.session_state.review_min_experience = float(extracted_jd["min_experience"])
+        st.session_state.review_education_requirement = extracted_jd["education_requirement"]
+        st.session_state.review_acknowledgement = False
+
+
+if st.session_state.pending_review:
+    st.subheader("Review extracted details")
+    st.caption(
+        "Check each profile against its uploaded resume. You can edit the "
+        "extracted fields and job criteria below; scores are calculated only "
+        "after you confirm this review."
     )
 
-    st.session_state.ranked_candidates = ranked_candidates
+    if st.button("Discard review and start over"):
+        st.session_state.pending_review = None
+        st.session_state.ranked_candidates = None
+        st.rerun()
+
+    pending = st.session_state.pending_review
+    for candidate in pending["candidates"]:
+        with st.expander(f"Original resume — {candidate['source_file']}"):
+            st.text(candidate["resume_text"])
+
+    with st.form("human_review"):
+        st.markdown("#### Job criteria")
+        role = st.text_input("Role", key="review_role")
+        required_skills_text = st.text_area(
+            "Required skills (one per line)",
+            key="review_required_skills",
+        )
+        min_experience = st.number_input(
+            "Minimum experience (years)",
+            min_value=0.0,
+            step=0.5,
+            key="review_min_experience",
+        )
+        education_requirement = st.text_input(
+            "Explicit minimum education requirement (leave blank if none)",
+            key="review_education_requirement",
+        )
+
+        st.markdown("#### Candidate details")
+        for index, candidate in enumerate(pending["candidates"], 1):
+            candidate_id = candidate["candidate_id"]
+            st.markdown(f"**{index}. {candidate['source_file']}**")
+            st.text_input(
+                "Candidate name",
+                key=f"review_name_{candidate_id}",
+            )
+            st.text_area(
+                "Extracted skills (one per line)",
+                key=f"review_skills_{candidate_id}",
+            )
+            st.number_input(
+                "Experience (years)",
+                min_value=0.0,
+                step=0.5,
+                key=f"review_experience_{candidate_id}",
+            )
+            st.text_input(
+                "Education",
+                key=f"review_education_{candidate_id}",
+            )
+
+        review_acknowledged = st.checkbox(
+            "I reviewed the source resumes and job criteria, and understand "
+            "that scores are advisory only.",
+            key="review_acknowledgement",
+        )
+        submitted = st.form_submit_button("Confirm review and calculate advisory scores")
+
+    if submitted:
+        if not review_acknowledged:
+            st.error("Review and acknowledge the source details before calculating scores.")
+        elif not role.strip():
+            st.error("Enter the role before calculating advisory scores.")
+        elif any(
+            not st.session_state[
+                f"review_name_{candidate['candidate_id']}"
+            ].strip()
+            for candidate in pending["candidates"]
+        ):
+            st.error("Each candidate must have a name before calculating scores.")
+        else:
+            reviewed_jd = {
+                "role": role.strip(),
+                "required_skills": list(dict.fromkeys(
+                    skill.strip()
+                    for skill in re.split(r"[\n,]", required_skills_text)
+                    if skill.strip()
+                )),
+                "min_experience": min_experience,
+                "education_requirement": education_requirement.strip(),
+            }
+            results = []
+            with st.spinner("Calculating advisory scores and interview questions..."):
+                for candidate in pending["candidates"]:
+                    candidate_id = candidate["candidate_id"]
+                    reviewed_resume = {
+                        "name": st.session_state[f"review_name_{candidate_id}"].strip(),
+                        "skills": list(dict.fromkeys(
+                            skill.strip()
+                            for skill in re.split(
+                                r"[\n,]",
+                                st.session_state[f"review_skills_{candidate_id}"],
+                            )
+                            if skill.strip()
+                        )),
+                        "experience_years": st.session_state[
+                            f"review_experience_{candidate_id}"
+                        ],
+                        "education": st.session_state[
+                            f"review_education_{candidate_id}"
+                        ].strip(),
+                    }
+                    state = {
+                        "resume_text": candidate["resume_text"],
+                        "jd_text": jd_text,
+                        "resume_data": reviewed_resume,
+                        "jd_data": reviewed_jd,
+                        "match_result": {},
+                        "interview_questions": {},
+                    }
+                    output = app_graph.invoke(state)
+                    output["final_score"] = compute_final_score(output)
+                    output["candidate_id"] = candidate_id
+                    output["source_file"] = candidate["source_file"]
+                    results.append(output)
+
+            st.session_state.ranked_candidates = sorted(
+                results,
+                key=lambda candidate: (
+                    candidate["final_score"],
+                    len(candidate["match_result"]["matched_skills"]),
+                    candidate["resume_data"]["experience_years"],
+                ),
+                reverse=True,
+            )
+            st.session_state.pending_review = None
 
 
 # -------------------------------------------------
@@ -388,7 +554,8 @@ if st.session_state.ranked_candidates:
     ]
     st.caption(
         f"Showing {len(filtered_candidates)} of {len(ranked_candidates)} candidates. "
-        "Downloads include only candidates matching these filters."
+        "Downloads include only candidates matching these filters. Filters do not "
+        "make hiring decisions."
     )
 
     if not filtered_candidates:
@@ -448,6 +615,7 @@ if st.session_state.ranked_candidates:
                 comparison_rows.append({
                     "Candidate": resume["name"],
                     "Source file": candidate.get("source_file", ""),
+                    "Decision status": "Advisory only; human review required",
                     "Match score (%)": candidate["final_score"],
                     "Skill score (%)": match["skill_match_score"],
                     "Experience score (%)": match["experience_match_score"],
@@ -469,7 +637,7 @@ if st.session_state.ranked_candidates:
 
             title = f"🥇 Rank {i}: {name}" if i == 1 else f"Rank {i}: {name}"
             st.markdown(f"### {title}")
-            st.metric("Selection Match Percentage", f"{score}%")
+            st.metric("Advisory Match Score", f"{score}%")
             st.caption(
                 f"Score breakdown — Skills: {candidate['match_result']['skill_match_score']}% "
                 f"(60%), Experience: {candidate['match_result']['experience_match_score']}% "
@@ -478,28 +646,55 @@ if st.session_state.ranked_candidates:
             )
             st.write("**Matched Skills:**", ", ".join(matched))
             st.write("**Missing Skills:**", ", ".join(missing))
+            with st.expander("Skill evidence from the uploaded resume"):
+                for skill in candidate["jd_data"]["required_skills"]:
+                    evidence = find_skill_evidence(candidate["resume_text"], skill)
+                    if skill in matched:
+                        st.markdown(f"**Matched: {skill}**")
+                        if evidence:
+                            st.code(evidence)
+                        else:
+                            st.caption(
+                                "No exact quote found in the source text; manually verify "
+                                "the extracted skill."
+                            )
+                    else:
+                        st.markdown(f"**Not matched: {skill}**")
+                        if evidence:
+                            st.caption(
+                                "The source contains this wording, but the reviewed "
+                                "skill list did not match it. Check the extraction."
+                            )
+                            st.code(evidence)
+                        else:
+                            st.caption(
+                                "No exact wording was found. This does not prove the "
+                                "candidate lacks the skill."
+                            )
 
             summary = get_cached_summary(
                 candidate,
                 "strength",
-                "Give 3 concise bullet points explaining what is impressive "
-                f"about this candidate for the role.\nCandidate:{candidate}",
+                "Give 3 concise, role-relevant strengths for human review. Use only "
+                "the reviewed structured candidate and job details. Do not recommend "
+                f"selection.\nCandidate:{candidate}",
             )
-            st.write("**Why This Candidate Stands Out:**")
+            st.write("**AI-generated strengths for human review:**")
             st.write(summary)
             st.markdown("---")
 
         top_candidate = filtered_candidates[0]
-        st.subheader("📌 Selected Candidate Summary")
-        st.success(
-            f"{top_candidate['resume_data']['name']} selected with "
-            f"{top_candidate['final_score']}% match"
+        st.subheader("📌 Candidate role-fit summary")
+        st.info(
+            f"{top_candidate['resume_data']['name']} has the highest advisory score "
+            f"({top_candidate['final_score']}%). This is not a hiring decision."
         )
         abilities_summary = get_cached_summary(
             top_candidate,
             "role_fit",
-            "Explain in a professional short paragraph why this candidate "
-            f"is ideal for the role.\nCandidate:{top_candidate}",
+            "Summarize the reviewed candidate's role-relevant strengths and gaps "
+            "for human review. Do not describe the candidate as ideal or recommend "
+            f"selection.\nCandidate:{top_candidate}",
         )
         st.write(abilities_summary)
 

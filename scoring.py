@@ -30,6 +30,31 @@ def _education_level(value: str) -> Optional[int]:
     return None
 
 
+def find_skill_evidence(resume_text: str, skill: str) -> Optional[str]:
+    pattern = re.escape(skill)
+    if skill and skill[0].isalnum():
+        pattern = r"(?<!\w)" + pattern
+    if skill and skill[-1].isalnum():
+        pattern += r"(?!\w)"
+    match = re.search(pattern, resume_text, flags=re.IGNORECASE)
+    if match is None:
+        return None
+
+    line_start = resume_text.rfind("\n", 0, match.start()) + 1
+    line_end = resume_text.find("\n", match.end())
+    if line_end == -1:
+        line_end = len(resume_text)
+
+    start = max(line_start, match.start() - 100)
+    end = min(line_end, match.end() + 100)
+    snippet = resume_text[start:end].strip()
+    if start > line_start:
+        snippet = "..." + snippet
+    if end < line_end:
+        snippet += "..."
+    return snippet
+
+
 def score_candidate(
     resume_data: Dict[str, Any],
     jd_data: Dict[str, Any],
