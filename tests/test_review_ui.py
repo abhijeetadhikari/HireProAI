@@ -368,6 +368,80 @@ class HumanReviewUiTests(unittest.TestCase):
             else:
                 os.environ["GOOGLE_API_KEY"] = previous_api_key
 
+    def test_recruiter_decision_requires_a_note_and_is_saved(self):
+        previous_api_key = os.environ.get("GOOGLE_API_KEY")
+        os.environ["GOOGLE_API_KEY"] = "ui-test-placeholder"
+        try:
+            candidate_id = "decision-log-test"
+            app = AppTest.from_file(
+                str(Path(__file__).resolve().parents[1] / "app.py"),
+                default_timeout=20,
+            ).run()
+            candidate = {
+                "candidate_id": candidate_id,
+                "source_file": "sample.txt",
+                "resume_text": "Python developer with five years of experience.",
+                "resume_data": {
+                    "name": "Sample Candidate",
+                    "skills": ["Python"],
+                    "experience_years": 5.0,
+                    "education": "B.S.",
+                },
+                "jd_data": {
+                    "role": "Engineer",
+                    "required_skills": ["Python"],
+                    "min_experience": 3.0,
+                    "education_requirement": "",
+                },
+                "match_result": {
+                    "skill_match_score": 100,
+                    "experience_match_score": 100,
+                    "education_match_score": 0,
+                    "education_score_note": "No explicit education requirement.",
+                    "matched_skills": ["Python"],
+                    "missing_skills": [],
+                },
+                "final_score": 90,
+            }
+            app.session_state["ranked_candidates"] = [candidate]
+            app.run()
+
+            status_key = f"decision_status_{candidate_id}"
+            note_key = f"decision_note_{candidate_id}"
+            app.session_state[status_key] = "Shortlist"
+            app.session_state[note_key] = ""
+            app.run()
+            save = next(
+                button for button in app.button
+                if button.label == "Save recruiter decision"
+            )
+            save.click().run()
+            self.assertEqual(
+                [error.value for error in app.error],
+                ["Add a note explaining this decision before saving."],
+            )
+            self.assertEqual(candidate.get("decision_status"), "")
+
+            app.session_state[note_key] = "Evidence matches the role requirements."
+            app.run()
+            save = next(
+                button for button in app.button
+                if button.label == "Save recruiter decision"
+            )
+            save.click().run()
+
+            saved_candidate = app.session_state["ranked_candidates"][0]
+            self.assertEqual(saved_candidate["decision_status"], "Shortlist")
+            self.assertEqual(
+                saved_candidate["decision_note"],
+                "Evidence matches the role requirements.",
+            )
+        finally:
+            if previous_api_key is None:
+                os.environ.pop("GOOGLE_API_KEY", None)
+            else:
+                os.environ["GOOGLE_API_KEY"] = previous_api_key
+
 
 if __name__ == "__main__":
     unittest.main()

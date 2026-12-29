@@ -108,6 +108,8 @@ if "ranked_candidates" not in st.session_state:
     st.session_state.ranked_candidates = None
 if "pending_review" not in st.session_state:
     st.session_state.pending_review = None
+if "decision_saved_message" in st.session_state:
+    st.success(st.session_state.pop("decision_saved_message"))
 
 uploaded_files = st.file_uploader(
     "Upload Resume Files (PDF, TXT, or DOCX)",
@@ -529,6 +531,8 @@ if st.session_state.ranked_candidates:
         for candidate in ranked_candidates:
             candidate.setdefault("candidate_id", uuid4().hex)
             candidate.setdefault("source_file", "")
+            candidate.setdefault("decision_status", "")
+            candidate.setdefault("decision_note", "")
         candidates_by_id = {
             candidate["candidate_id"]: candidate
             for candidate in filtered_candidates
@@ -560,7 +564,10 @@ if st.session_state.ranked_candidates:
                 comparison_rows.append({
                     "Candidate": resume["name"],
                     "Source file": candidate.get("source_file", ""),
-                    "Decision status": "Advisory only; human review required",
+                    "Decision status": (
+                        candidate.get("decision_status") or "Pending decision"
+                    ),
+                    "Decision note": candidate.get("decision_note", ""),
                     "Match score (%)": candidate["final_score"],
                     "Skill score (%)": match["skill_match_score"],
                     "Experience score (%)": match["experience_match_score"],
@@ -583,6 +590,44 @@ if st.session_state.ranked_candidates:
             title = f"🥇 Rank {i}: {name}" if i == 1 else f"Rank {i}: {name}"
             st.markdown(f"### {title}")
             st.metric("Advisory Match Score", f"{score}%")
+            status_key = f"decision_status_{candidate['candidate_id']}"
+            note_key = f"decision_note_{candidate['candidate_id']}"
+            if status_key not in st.session_state:
+                st.session_state[status_key] = candidate["decision_status"]
+            if note_key not in st.session_state:
+                st.session_state[note_key] = candidate["decision_note"]
+            with st.form(f"decision_form_{candidate['candidate_id']}"):
+                st.markdown("#### Recruiter decision")
+                st.caption(
+                    "Scores are advisory; this status and note record your judgment."
+                )
+                decision_status = st.selectbox(
+                    "Decision",
+                    options=["", "Shortlist", "Hold", "Pass"],
+                    format_func=lambda value: value or "Select a decision",
+                    key=status_key,
+                )
+                decision_note = st.text_area(
+                    "Required note",
+                    key=note_key,
+                )
+                save_decision = st.form_submit_button("Save recruiter decision")
+            if save_decision:
+                if not decision_status:
+                    st.error("Choose Shortlist, Hold, or Pass before saving.")
+                elif not decision_note.strip():
+                    st.error("Add a note explaining this decision before saving.")
+                else:
+                    candidate["decision_status"] = decision_status
+                    candidate["decision_note"] = decision_note.strip()
+                    st.session_state.ranked_candidates = ranked_candidates
+                    st.session_state.decision_saved_message = "Recruiter decision saved."
+                    st.rerun()
+            elif candidate["decision_status"]:
+                st.text(
+                    f"Saved decision: {candidate['decision_status']}\n"
+                    f"Note: {candidate['decision_note']}"
+                )
             st.caption(
                 f"Score breakdown — Skills: {candidate['match_result']['skill_match_score']}% "
                 f"(60%), Experience: {candidate['match_result']['experience_match_score']}% "
