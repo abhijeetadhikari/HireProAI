@@ -61,6 +61,7 @@ HireProAI/
 ├── extract.py           # PDF, DOCX, and TXT text extraction
 ├── scoring.py           # Deterministic candidate scoring
 ├── exports.py           # CSV and PDF report generation
+├── storage.py           # SQLite saved-run and decision persistence
 ├── requirements.txt     # Python dependencies
 ├── tests/               # Scoring and UI tests
 └── outputs/             # Application screenshots
@@ -68,6 +69,10 @@ HireProAI/
 ## 🔐 API Key Setup
 
 For local development, set `GOOGLE_API_KEY` in a `.env` file in the project root. For Streamlit Community Cloud, add `GOOGLE_API_KEY = "your-key"` under the app's **Settings → Secrets**. Do not commit `.env` or your API key.
+
+## 💾 Saved Runs
+
+Scored runs are saved automatically to `hireproai.sqlite3`. The latest run is restored when the app starts, and earlier runs can be loaded from the **Saved runs** sidebar. The database contains job descriptions, resume text, reviewed candidate fields, scores, and recruiter decisions; protect it as sensitive hiring data. Set `HIREPROAI_DB_PATH` to use another location. Hosted deployments need persistent disk storage for runs to survive restarts. The app has no per-user access control, so keep shared deployments private until authentication and run-level authorization are added.
 
 ---
 

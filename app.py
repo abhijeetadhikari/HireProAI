@@ -14,6 +14,7 @@ from scoring import (
     score_candidate,
     skills_equivalent,
 )
+import storage
 
 # -------------------------------------------------
 # PAGE CONFIG
@@ -65,6 +66,7 @@ def get_pipeline(api_key: str) -> HiringPipeline:
 
 pipeline = get_pipeline(google_api_key)
 MAX_CONCURRENT_EXTRACTIONS = 4
+storage.initialize_database()
 
 
 def get_cached_summary(candidate, key, prompt):
@@ -105,11 +107,53 @@ st.warning(
 )
 
 if "ranked_candidates" not in st.session_state:
-    st.session_state.ranked_candidates = None
+    latest_run = storage.load_latest_run()
+    st.session_state.ranked_candidates = (
+        latest_run["candidates"] if latest_run else None
+    )
+    st.session_state.active_run_id = latest_run["run_id"] if latest_run else None
+    st.session_state.active_jd_text = latest_run["jd_text"] if latest_run else ""
 if "pending_review" not in st.session_state:
     st.session_state.pending_review = None
+if "active_run_id" not in st.session_state:
+    st.session_state.active_run_id = None
+if "active_jd_text" not in st.session_state:
+    st.session_state.active_jd_text = ""
+if "saved_run_selector_next" in st.session_state:
+    st.session_state.saved_run_selector = st.session_state.pop(
+        "saved_run_selector_next"
+    )
+elif (
+    "saved_run_selector" not in st.session_state
+    and st.session_state.active_run_id
+):
+    st.session_state.saved_run_selector = st.session_state.active_run_id
 if "decision_saved_message" in st.session_state:
     st.success(st.session_state.pop("decision_saved_message"))
+
+saved_runs = storage.list_saved_runs()
+if saved_runs:
+    saved_runs_by_id = {run["run_id"]: run for run in saved_runs}
+    with st.sidebar:
+        st.subheader("Saved runs")
+        selected_run_id = st.selectbox(
+            "Load a saved run",
+            options=list(saved_runs_by_id),
+            format_func=lambda run_id: (
+                f"{saved_runs_by_id[run_id]['role']} — "
+                f"{saved_runs_by_id[run_id]['created_at']} "
+                f"({saved_runs_by_id[run_id]['candidate_count']} candidates)"
+            ),
+            key="saved_run_selector",
+        )
+        if st.button("Load selected run"):
+            saved_run = storage.load_saved_run(selected_run_id)
+            st.session_state.ranked_candidates = saved_run["candidates"]
+            st.session_state.active_run_id = saved_run["run_id"]
+            st.session_state.active_jd_text = saved_run["jd_text"]
+            st.session_state.pending_review = None
+            st.session_state.compare_candidate_ids = []
+            st.rerun()
 
 uploaded_files = st.file_uploader(
     "Upload Resume Files (PDF, TXT, or DOCX)",
@@ -231,6 +275,8 @@ if st.button(
             "extraction_failures": extraction_failures,
         }
         st.session_state.ranked_candidates = None
+        st.session_state.active_run_id = None
+        st.session_state.active_jd_text = jd_text
         st.session_state.review_role = extracted_jd["role"]
         st.session_state.review_required_skills = "\n".join(
             extracted_jd["required_skills"]
@@ -251,6 +297,7 @@ if st.session_state.pending_review:
     if st.button("Discard review and start over"):
         st.session_state.pending_review = None
         st.session_state.ranked_candidates = None
+        st.session_state.active_run_id = None
         st.rerun()
 
     pending = st.session_state.pending_review
@@ -441,9 +488,11 @@ if st.session_state.pending_review:
                         "final_score": calculate_final_score(match_result),
                         "candidate_id": candidate_id,
                         "source_file": candidate["source_file"],
+                        "decision_status": "",
+                        "decision_note": "",
                     })
 
-            st.session_state.ranked_candidates = sorted(
+            ranked_candidates = sorted(
                 results,
                 key=lambda candidate: (
                     candidate["final_score"],
@@ -452,7 +501,14 @@ if st.session_state.pending_review:
                 ),
                 reverse=True,
             )
+            run_id = uuid4().hex
+            storage.save_run(run_id, jd_text, reviewed_jd, ranked_candidates)
+            st.session_state.ranked_candidates = ranked_candidates
+            st.session_state.active_run_id = run_id
+            st.session_state.active_jd_text = jd_text
+            st.session_state.saved_run_selector_next = run_id
             st.session_state.pending_review = None
+            st.rerun()
 
 
 # -------------------------------------------------
@@ -463,6 +519,9 @@ if st.session_state.ranked_candidates:
     ranked_candidates = st.session_state.ranked_candidates
 
     st.subheader("🏆 Candidate Ranking Dashboard")
+    if st.session_state.active_jd_text:
+        with st.expander("Job description for this run"):
+            st.text(st.session_state.active_jd_text)
 
     filter_columns = st.columns([1.3, 1, 1.5])
     with filter_columns[0]:
@@ -603,7 +662,7 @@ if st.session_state.ranked_candidates:
                 )
                 decision_status = st.selectbox(
                     "Decision",
-                    options=["", "Shortlist", "Hold", "Pass"],
+                    options=["", *storage.DECISION_STATUSES],
                     format_func=lambda value: value or "Select a decision",
                     key=status_key,
                 )
@@ -618,6 +677,14 @@ if st.session_state.ranked_candidates:
                 elif not decision_note.strip():
                     st.error("Add a note explaining this decision before saving.")
                 else:
+                    active_run_id = st.session_state.get("active_run_id")
+                    if active_run_id:
+                        storage.save_decision(
+                            active_run_id,
+                            candidate["candidate_id"],
+                            decision_status,
+                            decision_note,
+                        )
                     candidate["decision_status"] = decision_status
                     candidate["decision_note"] = decision_note.strip()
                     st.session_state.ranked_candidates = ranked_candidates

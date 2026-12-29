@@ -2,3 +2,5 @@
 __pycache__/
 .venv/
 venv/
+/hireproai.sqlite3
+/hireproai.sqlite3-journal

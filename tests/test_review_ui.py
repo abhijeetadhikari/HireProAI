@@ -1,14 +1,30 @@
 import os
 from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
 from streamlit.testing.v1 import AppTest
 
 from pipeline import HiringPipeline
+import storage
 
 
 class HumanReviewUiTests(unittest.TestCase):
+    def setUp(self):
+        self.previous_database_path = os.environ.get("HIREPROAI_DB_PATH")
+        self.database_directory = TemporaryDirectory()
+        os.environ["HIREPROAI_DB_PATH"] = str(
+            Path(self.database_directory.name) / "test-runs.sqlite3"
+        )
+
+    def tearDown(self):
+        if self.previous_database_path is None:
+            os.environ.pop("HIREPROAI_DB_PATH", None)
+        else:
+            os.environ["HIREPROAI_DB_PATH"] = self.previous_database_path
+        self.database_directory.cleanup()
+
     def test_scoring_requires_human_review_acknowledgement(self):
         previous_api_key = os.environ.get("GOOGLE_API_KEY")
         os.environ["GOOGLE_API_KEY"] = "ui-test-placeholder"
@@ -373,10 +389,6 @@ class HumanReviewUiTests(unittest.TestCase):
         os.environ["GOOGLE_API_KEY"] = "ui-test-placeholder"
         try:
             candidate_id = "decision-log-test"
-            app = AppTest.from_file(
-                str(Path(__file__).resolve().parents[1] / "app.py"),
-                default_timeout=20,
-            ).run()
             candidate = {
                 "candidate_id": candidate_id,
                 "source_file": "sample.txt",
@@ -403,8 +415,19 @@ class HumanReviewUiTests(unittest.TestCase):
                 },
                 "final_score": 90,
             }
-            app.session_state["ranked_candidates"] = [candidate]
-            app.run()
+            run_id = "decision-log-run"
+            storage.initialize_database()
+            storage.save_run(
+                run_id,
+                "Engineer job description",
+                candidate["jd_data"],
+                [candidate],
+            )
+            app = AppTest.from_file(
+                str(Path(__file__).resolve().parents[1] / "app.py"),
+                default_timeout=20,
+            ).run()
+            saved_candidate = app.session_state["ranked_candidates"][0]
 
             status_key = f"decision_status_{candidate_id}"
             note_key = f"decision_note_{candidate_id}"
@@ -420,7 +443,7 @@ class HumanReviewUiTests(unittest.TestCase):
                 [error.value for error in app.error],
                 ["Add a note explaining this decision before saving."],
             )
-            self.assertEqual(candidate.get("decision_status"), "")
+            self.assertEqual(saved_candidate.get("decision_status"), "")
 
             app.session_state[note_key] = "Evidence matches the role requirements."
             app.run()
@@ -435,6 +458,74 @@ class HumanReviewUiTests(unittest.TestCase):
             self.assertEqual(
                 saved_candidate["decision_note"],
                 "Evidence matches the role requirements.",
+            )
+            persisted_candidate = storage.load_saved_run(run_id)["candidates"][0]
+            self.assertEqual(persisted_candidate["decision_status"], "Shortlist")
+            self.assertEqual(
+                persisted_candidate["decision_note"],
+                "Evidence matches the role requirements.",
+            )
+        finally:
+            if previous_api_key is None:
+                os.environ.pop("GOOGLE_API_KEY", None)
+            else:
+                os.environ["GOOGLE_API_KEY"] = previous_api_key
+
+    def test_latest_saved_run_is_restored_on_a_fresh_app_session(self):
+        run_id = "restore-run-test"
+        candidate_id = "restore-candidate-test"
+        storage.initialize_database()
+        storage.save_run(
+            run_id,
+            "We need an engineer.",
+            {
+                "role": "Engineer",
+                "required_skills": ["Python"],
+                "min_experience": 3.0,
+                "education_requirement": "",
+            },
+            [{
+                "candidate_id": candidate_id,
+                "source_file": "sample.txt",
+                "resume_text": "Python developer.",
+                "resume_data": {
+                    "name": "Sample Candidate",
+                    "skills": ["Python"],
+                    "experience_years": 5.0,
+                    "education": "B.S.",
+                },
+                "match_result": {
+                    "skill_match_score": 100,
+                    "experience_match_score": 100,
+                    "education_match_score": 0,
+                    "education_score_note": "No explicit education requirement.",
+                    "matched_skills": ["Python"],
+                    "missing_skills": [],
+                },
+                "final_score": 90,
+                "decision_status": "Hold",
+                "decision_note": "Review the experience evidence.",
+            }],
+        )
+        previous_api_key = os.environ.get("GOOGLE_API_KEY")
+        os.environ["GOOGLE_API_KEY"] = "ui-test-placeholder"
+        try:
+            app = AppTest.from_file(
+                str(Path(__file__).resolve().parents[1] / "app.py"),
+                default_timeout=20,
+            ).run()
+
+            self.assertEqual(app.session_state["active_run_id"], run_id)
+            self.assertEqual(
+                app.session_state["active_jd_text"],
+                "We need an engineer.",
+            )
+            restored_candidate = app.session_state["ranked_candidates"][0]
+            self.assertEqual(restored_candidate["candidate_id"], candidate_id)
+            self.assertEqual(restored_candidate["decision_status"], "Hold")
+            self.assertEqual(
+                restored_candidate["decision_note"],
+                "Review the experience evidence.",
             )
         finally:
             if previous_api_key is None:
