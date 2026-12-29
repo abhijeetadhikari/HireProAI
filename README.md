@@ -22,7 +22,6 @@ A sophisticated multi-agent recruitment pipeline built with **LangGraph**, **Goo
 | Tool | Purpose |
 |------|---------|
 | [Streamlit](https://streamlit.io/) | Web UI & Dashboard |
-| [LangGraph](https://github.com/langchain-ai/langgraph) | Multi-agent state machine orchestration |
 | [Google Gemini 2.5 Flash](https://ai.google.dev/) | LLM powering extraction and reasoning |
 | [Pydantic](https://docs.pydantic.dev/) | Structured data validation |
 | [PyPDF2](https://pypdf2.readthedocs.io/) | PDF text extraction engine |
@@ -32,7 +31,7 @@ A sophisticated multi-agent recruitment pipeline built with **LangGraph**, **Goo
 
 ## 🧠 Agent Pipeline
 
-The system extracts details, pauses for recruiter review, and then runs a **StateGraph** for scoring and interview planning:
+The system extracts details, pauses for recruiter review, then scores locally. AI-generated strengths, role-fit summaries, and interview questions are generated only when a recruiter requests them:
 
 [Resume & JD Input]
 │
@@ -46,7 +45,7 @@ The system extracts details, pauses for recruiter review, and then runs a **Stat
 [Deterministic Scorer] ──► Advisory Score + Skill Evidence
 │
 ▼
-[Interview Agent] ──► Generates 5 Custom Questions
+[Optional AI insights / interview questions] ──► Generated on demand
 
 
 ---
@@ -55,14 +54,14 @@ The system extracts details, pauses for recruiter review, and then runs a **Stat
 
 HireProAI/
 │
-├── app.py               # Main application & LangGraph logic
+├── app.py               # Streamlit UI and session state
+├── pipeline.py          # LLM extraction and on-demand generation
+├── extract.py           # PDF and TXT text extraction
+├── scoring.py           # Deterministic candidate scoring
+├── exports.py           # CSV and PDF report generation
 ├── requirements.txt     # Python dependencies
+├── tests/               # Scoring and UI tests
 └── outputs/             # Application screenshots
-├── 1.jpeg
-
-├── 2.jpeg
-
-└── 3.jpeg
 
 ## 🔐 API Key Setup
 

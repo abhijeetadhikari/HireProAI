@@ -1,8 +1,11 @@
 import os
 from pathlib import Path
 import unittest
+from unittest.mock import patch
 
 from streamlit.testing.v1 import AppTest
+
+from pipeline import HiringPipeline
 
 
 class HumanReviewUiTests(unittest.TestCase):
@@ -56,6 +59,97 @@ class HumanReviewUiTests(unittest.TestCase):
                 ["Review and acknowledge the source details before calculating scores."],
             )
             self.assertIsNone(app.session_state["ranked_candidates"])
+        finally:
+            if previous_api_key is None:
+                os.environ.pop("GOOGLE_API_KEY", None)
+            else:
+                os.environ["GOOGLE_API_KEY"] = previous_api_key
+
+    def test_scoring_is_local_and_ai_content_is_generated_on_demand(self):
+        previous_api_key = os.environ.get("GOOGLE_API_KEY")
+        os.environ["GOOGLE_API_KEY"] = "ui-test-placeholder"
+        try:
+            candidate_id = "lazy-review-test"
+            with (
+                patch.object(
+                    HiringPipeline,
+                    "generate_interview_questions",
+                    return_value=["Tell me about a Python project."],
+                ) as generate_questions,
+                patch.object(
+                    HiringPipeline,
+                    "generate_summary",
+                    return_value="Reviewed candidate summary.",
+                ) as generate_summary,
+            ):
+                app = AppTest.from_file(
+                    str(Path(__file__).resolve().parents[1] / "app.py"),
+                    default_timeout=20,
+                ).run()
+                app.session_state["pending_review"] = {
+                    "candidates": [{
+                        "candidate_id": candidate_id,
+                        "source_file": "sample.txt",
+                        "resume_text": "Python developer with 5 years experience.",
+                        "resume_data": {
+                            "name": "Sample Candidate",
+                            "skills": ["Python"],
+                            "experience_years": 5.0,
+                            "education": "B.S.",
+                        },
+                    }],
+                    "jd_data": {
+                        "role": "Engineer",
+                        "required_skills": ["Python"],
+                        "min_experience": 3.0,
+                        "education_requirement": "",
+                    },
+                }
+                app.session_state["review_role"] = "Engineer"
+                app.session_state["review_required_skills"] = "Python"
+                app.session_state["review_min_experience"] = 3.0
+                app.session_state["review_education_requirement"] = ""
+                app.session_state["review_acknowledgement"] = True
+                app.session_state[f"review_name_{candidate_id}"] = "Sample Candidate"
+                app.session_state[f"review_skills_{candidate_id}"] = "Python"
+                app.session_state[f"review_experience_{candidate_id}"] = 5.0
+                app.session_state[f"review_education_{candidate_id}"] = "B.S."
+                app.run()
+
+                submit = next(
+                    button for button in app.button
+                    if button.label == "Confirm review and calculate advisory scores"
+                )
+                submit.click().run()
+
+                generate_questions.assert_not_called()
+                generate_summary.assert_not_called()
+                candidate = app.session_state["ranked_candidates"][0]
+                self.assertEqual(candidate["final_score"], 90)
+                self.assertNotIn("interview_questions", candidate)
+
+                interview_button = next(
+                    button for button in app.button
+                    if button.label == "Generate interview questions"
+                )
+                interview_button.click().run()
+
+                generate_questions.assert_called_once_with(
+                    candidate["resume_data"],
+                    candidate["jd_data"],
+                )
+                self.assertEqual(
+                    app.session_state["ranked_candidates"][0]["interview_questions"],
+                    ["Tell me about a Python project."],
+                )
+                generate_summary.assert_not_called()
+
+                strengths_button = next(
+                    button for button in app.button
+                    if button.label == "Generate AI strengths"
+                )
+                strengths_button.click().run()
+                generate_summary.assert_called_once()
         finally:
             if previous_api_key is None:
                 os.environ.pop("GOOGLE_API_KEY", None)

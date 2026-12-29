@@ -1,20 +1,11 @@
-import csv
-import io
 import os
 import re
-from html import escape
 from dotenv import load_dotenv
-from typing import TypedDict, List
 from uuid import uuid4
-from pydantic import BaseModel, Field
-from langgraph.graph import StateGraph
-from langchain_google_genai import ChatGoogleGenerativeAI
-from PyPDF2 import PdfReader
-from reportlab.lib import colors
-from reportlab.lib.pagesizes import letter
-from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
-from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer
 import streamlit as st
+from extract import extract_text_from_file
+from exports import build_csv_export, build_pdf_export
+from pipeline import HiringPipeline
 from scoring import calculate_final_score, find_skill_evidence, score_candidate
 
 # -------------------------------------------------
@@ -57,229 +48,21 @@ if not google_api_key:
     st.error("Set GOOGLE_API_KEY in your local .env file or Streamlit app secrets.")
     st.stop()
 
-os.environ["GOOGLE_API_KEY"] = google_api_key
-
 # -------------------------------------------------
-# LLM INIT
+# PIPELINE RESOURCE
 # -------------------------------------------------
-llm = ChatGoogleGenerativeAI(
-    model="gemini-2.5-flash",
-    temperature=0.2,
-)
-
-# -------------------------------------------------
-# MODELS
-# -------------------------------------------------
-class ResumeData(BaseModel):
-    name: str
-    skills: List[str]
-    experience_years: float = Field(ge=0)
-    education: str
+@st.cache_resource
+def get_pipeline(api_key: str) -> HiringPipeline:
+    return HiringPipeline(api_key)
 
 
-class JDData(BaseModel):
-    required_skills: List[str]
-    min_experience: float = Field(ge=0)
-    role: str
-    education_requirement: str
-
-
-class InterviewQuestions(BaseModel):
-    questions: List[str]
-
-
-# -------------------------------------------------
-# STATE
-# -------------------------------------------------
-class HiringState(TypedDict):
-    resume_text: str
-    jd_text: str
-    resume_data: dict
-    jd_data: dict
-    match_result: dict
-    interview_questions: dict
-
-
-# -------------------------------------------------
-# AGENTS
-# -------------------------------------------------
-def resume_parser(state: HiringState):
-    structured_llm = llm.with_structured_output(ResumeData)
-    result = structured_llm.invoke(
-        f"Extract structured resume data from:\n{state['resume_text']}"
-    )
-    return {"resume_data": result.model_dump()}
-
-
-def jd_analyzer(state: HiringState):
-    structured_llm = llm.with_structured_output(JDData)
-    result = structured_llm.invoke(
-        "Extract structured job requirements from the job description below. "
-        "Set education_requirement to the explicitly stated minimum education "
-        "level, or an empty string if there is no explicit minimum. Do not infer "
-        "an education requirement.\n"
-        f"{state['jd_text']}"
-    )
-    return {"jd_data": result.model_dump()}
-
-
-def matching_agent(state: HiringState):
-    return {
-        "match_result": score_candidate(state["resume_data"], state["jd_data"])
-    }
-
-
-def interview_agent(state: HiringState):
-    structured_llm = llm.with_structured_output(InterviewQuestions)
-    result = structured_llm.invoke(
-        f"""
-        Based on resume and job description,
-        generate 5 personalized technical interview questions.
-        Resume: {state['resume_data']}
-        Job: {state['jd_data']}
-        """
-    )
-    return {"interview_questions": result.model_dump()}
-
-
-# -------------------------------------------------
-# REVIEWED CANDIDATE GRAPH
-# -------------------------------------------------
-builder = StateGraph(HiringState)
-
-builder.add_node("matching_agent", matching_agent)
-builder.add_node("interview_agent", interview_agent)
-
-builder.set_entry_point("matching_agent")
-builder.add_edge("matching_agent", "interview_agent")
-builder.set_finish_point("interview_agent")
-
-app_graph = builder.compile()
-
-# -------------------------------------------------
-# DETERMINISTIC SCORE
-# -------------------------------------------------
-def compute_final_score(candidate):
-    return calculate_final_score(candidate["match_result"])
-
-
-# -------------------------------------------------
-# FILE TEXT EXTRACTION
-# -------------------------------------------------
-def extract_text_from_file(file):
-    if file.type == "application/pdf":
-        pdf = PdfReader(file)
-        text = ""
-        for page in pdf.pages:
-            text += page.extract_text() or ""
-        return text
-    else:
-        return file.read().decode("utf-8")
-
-
-EXPORT_FIELDS = [
-    "Candidate",
-    "Source file",
-    "Role",
-    "Decision status",
-    "Match score (%)",
-    "Skill score (%)",
-    "Experience score (%)",
-    "Education score (%)",
-    "Education score note",
-    "Experience (years)",
-    "Education",
-    "Matched skills",
-    "Missing skills",
-]
-
-
-def candidate_export_rows(candidates):
-    rows = []
-    for candidate in candidates:
-        resume = candidate["resume_data"]
-        match = candidate["match_result"]
-        job = candidate["jd_data"]
-        rows.append({
-            "Candidate": resume["name"],
-            "Source file": candidate.get("source_file", ""),
-            "Role": job["role"],
-            "Decision status": "Advisory only; human review required",
-            "Match score (%)": candidate["final_score"],
-            "Skill score (%)": match["skill_match_score"],
-            "Experience score (%)": match["experience_match_score"],
-            "Education score (%)": match["education_match_score"],
-            "Education score note": match["education_score_note"],
-            "Experience (years)": resume["experience_years"],
-            "Education": resume["education"],
-            "Matched skills": ", ".join(match["matched_skills"]),
-            "Missing skills": ", ".join(match["missing_skills"]),
-        })
-    return rows
-
-
-def build_csv_export(candidates):
-    output = io.StringIO(newline="")
-    writer = csv.DictWriter(output, fieldnames=EXPORT_FIELDS)
-    writer.writeheader()
-    writer.writerows(candidate_export_rows(candidates))
-    return output.getvalue().encode("utf-8-sig")
-
-
-def build_pdf_export(candidates):
-    output = io.BytesIO()
-    styles = getSampleStyleSheet()
-    title_style = ParagraphStyle(
-        "ReportTitle",
-        parent=styles["Title"],
-        textColor=colors.HexColor("#0f172a"),
-    )
-    heading_style = ParagraphStyle(
-        "CandidateHeading",
-        parent=styles["Heading2"],
-        textColor=colors.HexColor("#0f172a"),
-        spaceBefore=8,
-        spaceAfter=6,
-    )
-    body_style = ParagraphStyle(
-        "CandidateDetails",
-        parent=styles["BodyText"],
-        spaceAfter=6,
-        leading=14,
-    )
-    story = [
-        Paragraph("HireProAI Candidate Results", title_style),
-        Paragraph(f"{len(candidates)} candidates", styles["Normal"]),
-        Spacer(1, 16),
-    ]
-
-    for row in candidate_export_rows(candidates):
-        story.append(Paragraph(
-            f"{escape(str(row['Candidate']))} - {row['Match score (%)']}%",
-            heading_style,
-        ))
-        for field in EXPORT_FIELDS[1:]:
-            value = escape(str(row[field])).replace("\n", "<br/>") or "-"
-            story.append(Paragraph(f"<b>{escape(field)}:</b> {value}", body_style))
-        story.append(Spacer(1, 10))
-
-    document = SimpleDocTemplate(
-        output,
-        pagesize=letter,
-        rightMargin=42,
-        leftMargin=42,
-        topMargin=42,
-        bottomMargin=42,
-        title="HireProAI Candidate Results",
-    )
-    document.build(story)
-    return output.getvalue()
+pipeline = get_pipeline(google_api_key)
 
 
 def get_cached_summary(candidate, key, prompt):
     summaries = candidate.setdefault("summaries", {})
     if key not in summaries:
-        summaries[key] = llm.invoke(prompt).content
+        summaries[key] = pipeline.generate_summary(prompt)
     return summaries[key]
 
 
@@ -324,24 +107,12 @@ if st.button(
     elif not jd_text.strip():
         st.warning("Enter a job description before extracting candidate details.")
     else:
-        jd_state = {
-            "resume_text": "",
-            "jd_text": jd_text,
-            "resume_data": {},
-            "jd_data": {},
-            "match_result": {},
-            "interview_questions": {},
-        }
-        extracted_jd = jd_analyzer(jd_state)["jd_data"]
+        extracted_jd = pipeline.analyze_job_description(jd_text)
         pending_candidates = []
 
         for file in uploaded_files:
             resume_text = extract_text_from_file(file)
-            resume_state = {
-                **jd_state,
-                "resume_text": resume_text,
-            }
-            extracted_resume = resume_parser(resume_state)["resume_data"]
+            extracted_resume = pipeline.extract_resume(resume_text)
             candidate_id = uuid4().hex
             pending_candidates.append({
                 "candidate_id": candidate_id,
@@ -462,7 +233,7 @@ if st.session_state.pending_review:
                 "education_requirement": education_requirement.strip(),
             }
             results = []
-            with st.spinner("Calculating advisory scores and interview questions..."):
+            with st.spinner("Calculating advisory scores..."):
                 for candidate in pending["candidates"]:
                     candidate_id = candidate["candidate_id"]
                     reviewed_resume = {
@@ -482,19 +253,16 @@ if st.session_state.pending_review:
                             f"review_education_{candidate_id}"
                         ].strip(),
                     }
-                    state = {
+                    match_result = score_candidate(reviewed_resume, reviewed_jd)
+                    results.append({
                         "resume_text": candidate["resume_text"],
-                        "jd_text": jd_text,
                         "resume_data": reviewed_resume,
                         "jd_data": reviewed_jd,
-                        "match_result": {},
-                        "interview_questions": {},
-                    }
-                    output = app_graph.invoke(state)
-                    output["final_score"] = compute_final_score(output)
-                    output["candidate_id"] = candidate_id
-                    output["source_file"] = candidate["source_file"]
-                    results.append(output)
+                        "match_result": match_result,
+                        "final_score": calculate_final_score(match_result),
+                        "candidate_id": candidate_id,
+                        "source_file": candidate["source_file"],
+                    })
 
             st.session_state.ranked_candidates = sorted(
                 results,
@@ -672,15 +440,46 @@ if st.session_state.ranked_candidates:
                                 "candidate lacks the skill."
                             )
 
-            summary = get_cached_summary(
-                candidate,
-                "strength",
-                "Give 3 concise, role-relevant strengths for human review. Use only "
-                "the reviewed structured candidate and job details. Do not recommend "
-                f"selection.\nCandidate:{candidate}",
-            )
-            st.write("**AI-generated strengths for human review:**")
-            st.write(summary)
+            with st.expander("AI-generated strengths for human review"):
+                summaries = candidate.setdefault("summaries", {})
+                if "strength" in summaries:
+                    st.write(summaries["strength"])
+                elif st.button(
+                    "Generate AI strengths",
+                    key=f"generate_strength_{candidate['candidate_id']}",
+                ):
+                    prompt = (
+                        "Give 3 concise, role-relevant strengths for human review. "
+                        "Use only the reviewed structured candidate and job details. "
+                        "Do not recommend selection.\n"
+                        f"Candidate:{candidate['resume_data']}\n"
+                        f"Job:{candidate['jd_data']}"
+                    )
+                    with st.spinner("Generating AI strengths..."):
+                        get_cached_summary(candidate, "strength", prompt)
+                    st.session_state.ranked_candidates = ranked_candidates
+                    st.rerun()
+
+            with st.expander("Interview questions"):
+                if "interview_questions" in candidate:
+                    for idx, question in enumerate(
+                        candidate["interview_questions"],
+                        1,
+                    ):
+                        st.write(f"{idx}. {question}")
+                elif st.button(
+                    "Generate interview questions",
+                    key=f"generate_interview_{candidate['candidate_id']}",
+                ):
+                    with st.spinner("Generating interview questions..."):
+                        candidate["interview_questions"] = (
+                            pipeline.generate_interview_questions(
+                                candidate["resume_data"],
+                                candidate["jd_data"],
+                            )
+                        )
+                    st.session_state.ranked_candidates = ranked_candidates
+                    st.rerun()
             st.markdown("---")
 
         top_candidate = filtered_candidates[0]
@@ -689,19 +488,22 @@ if st.session_state.ranked_candidates:
             f"{top_candidate['resume_data']['name']} has the highest advisory score "
             f"({top_candidate['final_score']}%). This is not a hiring decision."
         )
-        abilities_summary = get_cached_summary(
-            top_candidate,
-            "role_fit",
-            "Summarize the reviewed candidate's role-relevant strengths and gaps "
-            "for human review. Do not describe the candidate as ideal or recommend "
-            f"selection.\nCandidate:{top_candidate}",
-        )
-        st.write(abilities_summary)
-
-        st.subheader("💬 Interview Questions Plan")
-        with st.expander("Click to View AI-Generated Interview Questions"):
-            for idx, question in enumerate(
-                top_candidate["interview_questions"]["questions"],
-                1,
+        with st.expander("AI-generated role-fit summary"):
+            summaries = top_candidate.setdefault("summaries", {})
+            if "role_fit" in summaries:
+                st.write(summaries["role_fit"])
+            elif st.button(
+                "Generate role-fit summary",
+                key=f"generate_role_fit_{top_candidate['candidate_id']}",
             ):
-                st.write(f"{idx}. {question}")
+                prompt = (
+                    "Summarize the reviewed candidate's role-relevant strengths "
+                    "and gaps for human review. Do not describe the candidate as "
+                    "ideal or recommend selection.\n"
+                    f"Candidate:{top_candidate['resume_data']}\n"
+                    f"Job:{top_candidate['jd_data']}"
+                )
+                with st.spinner("Generating role-fit summary..."):
+                    get_cached_summary(top_candidate, "role_fit", prompt)
+                st.session_state.ranked_candidates = ranked_candidates
+                st.rerun()
