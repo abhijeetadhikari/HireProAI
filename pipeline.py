@@ -1,7 +1,15 @@
+from collections import OrderedDict
+from concurrent.futures import Future
+from copy import deepcopy
+from threading import Lock
 from typing import List
 
 from langchain_google_genai import ChatGoogleGenerativeAI
 from pydantic import BaseModel, Field
+
+
+MODEL_NAME = "gemini-2.5-flash"
+MAX_CACHED_RESUME_EXTRACTIONS = 128
 
 
 class ResumeData(BaseModel):
@@ -24,11 +32,15 @@ class InterviewQuestions(BaseModel):
 
 class HiringPipeline:
     def __init__(self, api_key: str):
+        self.model_name = MODEL_NAME
         self.llm = ChatGoogleGenerativeAI(
-            model="gemini-2.5-flash",
+            model=self.model_name,
             temperature=0.2,
             google_api_key=api_key,
         )
+        self._resume_cache = OrderedDict()
+        self._resume_inflight = {}
+        self._resume_cache_lock = Lock()
 
     def extract_resume(self, resume_text: str) -> dict:
         structured_llm = self.llm.with_structured_output(ResumeData)
@@ -36,6 +48,40 @@ class HiringPipeline:
             f"Extract structured resume data from:\n{resume_text}"
         )
         return result.model_dump()
+
+    def extract_resume_for_file(self, file_hash: str, resume_text: str) -> dict:
+        cache_key = (file_hash, self.model_name)
+        with self._resume_cache_lock:
+            cached_result = self._resume_cache.get(cache_key)
+            if cached_result is not None:
+                self._resume_cache.move_to_end(cache_key)
+                return deepcopy(cached_result)
+
+            pending = self._resume_inflight.get(cache_key)
+            is_owner = pending is None
+            if is_owner:
+                pending = Future()
+                self._resume_inflight[cache_key] = pending
+
+        if not is_owner:
+            return deepcopy(pending.result())
+
+        try:
+            result = self.extract_resume(resume_text)
+        except Exception as error:
+            with self._resume_cache_lock:
+                self._resume_inflight.pop(cache_key, None)
+            pending.set_exception(error)
+            raise
+
+        with self._resume_cache_lock:
+            self._resume_cache[cache_key] = deepcopy(result)
+            self._resume_cache.move_to_end(cache_key)
+            if len(self._resume_cache) > MAX_CACHED_RESUME_EXTRACTIONS:
+                self._resume_cache.popitem(last=False)
+            self._resume_inflight.pop(cache_key, None)
+        pending.set_result(deepcopy(result))
+        return deepcopy(result)
 
     def analyze_job_description(self, jd_text: str) -> dict:
         structured_llm = self.llm.with_structured_output(JDData)

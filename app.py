@@ -1,5 +1,7 @@
+import hashlib
 import os
 import re
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dotenv import load_dotenv
 from uuid import uuid4
 import streamlit as st
@@ -57,6 +59,7 @@ def get_pipeline(api_key: str) -> HiringPipeline:
 
 
 pipeline = get_pipeline(google_api_key)
+MAX_CONCURRENT_EXTRACTIONS = 4
 
 
 def get_cached_summary(candidate, key, prompt):
@@ -64,6 +67,23 @@ def get_cached_summary(candidate, key, prompt):
     if key not in summaries:
         summaries[key] = pipeline.generate_summary(prompt)
     return summaries[key]
+
+
+def process_resume_file(file_info):
+    resume_text = extract_text_from_file(
+        file_info["content"],
+        file_info["content_type"],
+    )
+    resume_data = pipeline.extract_resume_for_file(
+        file_info["file_hash"],
+        resume_text,
+    )
+    return {
+        "candidate_id": file_info["candidate_id"],
+        "source_file": file_info["file_name"],
+        "resume_text": resume_text,
+        "resume_data": resume_data,
+    }
 
 
 # -------------------------------------------------
@@ -107,19 +127,76 @@ if st.button(
     elif not jd_text.strip():
         st.warning("Enter a job description before extracting candidate details.")
     else:
-        extracted_jd = pipeline.analyze_job_description(jd_text)
-        pending_candidates = []
-
+        file_info_list = []
         for file in uploaded_files:
-            resume_text = extract_text_from_file(file)
-            extracted_resume = pipeline.extract_resume(resume_text)
-            candidate_id = uuid4().hex
-            pending_candidates.append({
-                "candidate_id": candidate_id,
-                "source_file": file.name,
-                "resume_text": resume_text,
-                "resume_data": extracted_resume,
+            file_content = file.getvalue()
+            file_info_list.append({
+                "candidate_id": uuid4().hex,
+                "file_name": file.name,
+                "content_type": file.type,
+                "content": file_content,
+                "file_hash": hashlib.sha256(file_content).hexdigest(),
             })
+
+        progress = st.progress(0, text=f"Parsed 0 of {len(file_info_list)} resumes")
+        progress_details = st.empty()
+        completed_file_names = []
+        extracted_jd = None
+        pending_candidates_by_index = [None] * len(file_info_list)
+
+        with ThreadPoolExecutor(
+            max_workers=min(
+                MAX_CONCURRENT_EXTRACTIONS,
+                len(file_info_list) + 1,
+            )
+        ) as executor:
+            jd_future = executor.submit(pipeline.analyze_job_description, jd_text)
+            resume_futures = {
+                executor.submit(process_resume_file, file_info): (index, file_info)
+                for index, file_info in enumerate(file_info_list)
+            }
+
+            completed_resumes = 0
+            for future in as_completed([jd_future, *resume_futures]):
+                if future is jd_future:
+                    try:
+                        extracted_jd = future.result()
+                    except Exception as error:
+                        st.error(f"Could not analyze the job description: {error}")
+                        raise
+                    progress_details.text(
+                        f"Job description analyzed. Parsed {completed_resumes} of "
+                        f"{len(file_info_list)} resumes."
+                    )
+                    continue
+
+                index, file_info = resume_futures[future]
+                try:
+                    candidate = future.result()
+                except Exception as error:
+                    st.error(
+                        f"Could not process {file_info['file_name']}: {error}"
+                    )
+                    raise
+
+                pending_candidates_by_index[index] = candidate
+                completed_resumes += 1
+                completed_file_names.append(file_info["file_name"])
+                progress.progress(
+                    completed_resumes / len(file_info_list),
+                    text=(
+                        f"Parsed {completed_resumes} of "
+                        f"{len(file_info_list)} resumes"
+                    ),
+                )
+                progress_details.text(
+                    "Completed: " + ", ".join(completed_file_names)
+                )
+
+        pending_candidates = pending_candidates_by_index
+        for candidate in pending_candidates:
+            extracted_resume = candidate["resume_data"]
+            candidate_id = candidate["candidate_id"]
             st.session_state[f"review_name_{candidate_id}"] = extracted_resume["name"]
             st.session_state[f"review_skills_{candidate_id}"] = "\n".join(
                 extracted_resume["skills"]

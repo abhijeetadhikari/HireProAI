@@ -1,12 +1,12 @@
 # 🏢 HireProAI — AI Hiring Intelligence Platform
 
-A sophisticated multi-agent recruitment pipeline built with **LangGraph**, **Google Gemini 2.5 Flash**, and **Streamlit**. **HireProAI** automates talent acquisition by parsing resumes, analyzing job descriptions, and generating personalized interview strategies.
+A recruiter decision-support app built with **Google Gemini 2.5 Flash** and **Streamlit**. HireProAI extracts resume and job details, supports human review, and calculates advisory candidate scores.
 
 ---
 
 ## 🚀 Features
 
-- 📄 **Resume Parser** — Extracts structured data (Skills, Experience, Education) from PDF/TXT files.
+- 📄 **Resume Parser** — Extracts structured data (Skills, Experience, Education) from PDF/TXT files, processing up to four resumes concurrently. Parsed data is cached in memory by file SHA-256 and model (up to 128 entries) to avoid repeat Gemini calls.
 - 🎯 **JD Analyzer** — Breaks down job descriptions into required skills and minimum experience.
 - ⚖️ **Deterministic Scorer** — Calculates a weighted score: 60% skills + 30% experience + 10% education. Skill points use exact case-insensitive matches against required skills (0 if none are listed); experience points scale to the stated minimum and cap at 100% (100 if no minimum is stated); education points are awarded only when an explicitly required degree level is recognized and met. With no explicit education requirement, education contributes 0. The score breakdown and education explanation appear in the UI and downloads.
 - 👥 **Human Review** — Review and edit extracted job criteria and candidate details before scoring. Skill results show matching resume excerpts when found; a required skill not found in the text is not proof that a candidate lacks it.
