@@ -1,6 +1,11 @@
 import unittest
 
-from scoring import calculate_final_score, find_skill_evidence, score_candidate
+from scoring import (
+    calculate_final_score,
+    find_skill_evidence,
+    score_candidate,
+    skills_equivalent,
+)
 
 
 class CandidateScoringTests(unittest.TestCase):
@@ -69,6 +74,18 @@ class CandidateScoringTests(unittest.TestCase):
         self.assertEqual(result["skill_match_score"], 0)
         self.assertEqual(result["experience_match_score"], 100)
 
+    def test_common_skill_aliases_match_and_duplicate_requirements_count_once(self):
+        self.resume["skills"] = ["React.js", "JS"]
+        self.job["required_skills"] = ["React", "JavaScript", "JS"]
+
+        result = score_candidate(self.resume, self.job)
+
+        self.assertEqual(result["skill_match_score"], 100)
+        self.assertEqual(result["matched_skills"], ["React", "JavaScript"])
+        self.assertTrue(skills_equivalent("React", "React.js"))
+        self.assertTrue(skills_equivalent("JS", "JavaScript"))
+        self.assertFalse(skills_equivalent("", ""))
+
     def test_skill_evidence_returns_source_excerpt_or_none(self):
         source = "Experience:\nBuilt internal tools with Python and SQL.\n"
 
@@ -78,6 +95,18 @@ class CandidateScoringTests(unittest.TestCase):
         )
         self.assertIsNone(find_skill_evidence(source, "Java"))
         self.assertIsNone(find_skill_evidence("Candidate has relevant experience.", "R"))
+
+    def test_skill_evidence_finds_common_aliases(self):
+        source = "Built interfaces with React.js and automated tasks with JS."
+
+        self.assertEqual(
+            find_skill_evidence(source, "React"),
+            source,
+        )
+        self.assertEqual(
+            find_skill_evidence(source, "JavaScript"),
+            source,
+        )
 
 
 if __name__ == "__main__":

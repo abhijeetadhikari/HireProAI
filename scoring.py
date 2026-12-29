@@ -16,9 +16,37 @@ _EDUCATION_LEVELS = (
     (1, ("high school", "secondary school", "ged")),
 )
 
+_SKILL_ALIAS_GROUPS = {
+    "react": ("react", "react.js", "reactjs"),
+    "javascript": ("javascript", "js"),
+}
+_SKILL_CANONICAL_NAMES = {
+    alias: canonical
+    for canonical, aliases in _SKILL_ALIAS_GROUPS.items()
+    for alias in aliases
+}
+
 
 def _normalized_text(value: str) -> str:
     return re.sub(r"\s+", " ", value.casefold()).strip()
+
+
+def _canonical_skill(value: str) -> str:
+    normalized = _normalized_text(value)
+    return _SKILL_CANONICAL_NAMES.get(normalized, normalized)
+
+
+def skills_equivalent(left: str, right: str) -> bool:
+    left_canonical = _canonical_skill(left)
+    return bool(left_canonical) and left_canonical == _canonical_skill(right)
+
+
+def _skill_variants(skill: str) -> tuple[str, ...]:
+    normalized = _normalized_text(skill)
+    canonical = _SKILL_CANONICAL_NAMES.get(normalized)
+    if canonical:
+        return _SKILL_ALIAS_GROUPS[canonical]
+    return (skill,)
 
 
 def _education_level(value: str) -> Optional[int]:
@@ -31,12 +59,19 @@ def _education_level(value: str) -> Optional[int]:
 
 
 def find_skill_evidence(resume_text: str, skill: str) -> Optional[str]:
-    pattern = re.escape(skill)
-    if skill and skill[0].isalnum():
-        pattern = r"(?<!\w)" + pattern
-    if skill and skill[-1].isalnum():
-        pattern += r"(?!\w)"
-    match = re.search(pattern, resume_text, flags=re.IGNORECASE)
+    if not skill.strip():
+        return None
+
+    match = None
+    for variant in _skill_variants(skill):
+        pattern = re.escape(variant)
+        if variant[0].isalnum():
+            pattern = r"(?<!\w)" + pattern
+        if variant[-1].isalnum():
+            pattern += r"(?!\w)"
+        match = re.search(pattern, resume_text, flags=re.IGNORECASE)
+        if match is not None:
+            break
     if match is None:
         return None
 
@@ -60,18 +95,23 @@ def score_candidate(
     jd_data: Dict[str, Any],
 ) -> Dict[str, Any]:
     resume_skills: Set[str] = {
-        _normalized_text(skill) for skill in resume_data["skills"]
+        _canonical_skill(skill) for skill in resume_data["skills"]
     }
-    required_skills: List[str] = list(dict.fromkeys(
-        skill.strip() for skill in jd_data["required_skills"] if skill.strip()
-    ))
+    required_skills: List[str] = []
+    seen_required_skills: Set[str] = set()
+    for skill in jd_data["required_skills"]:
+        normalized_skill = skill.strip()
+        canonical_skill = _canonical_skill(normalized_skill)
+        if canonical_skill and canonical_skill not in seen_required_skills:
+            required_skills.append(normalized_skill)
+            seen_required_skills.add(canonical_skill)
     matched_skills = [
         skill for skill in required_skills
-        if _normalized_text(skill) in resume_skills
+        if _canonical_skill(skill) in resume_skills
     ]
     missing_skills = [
         skill for skill in required_skills
-        if _normalized_text(skill) not in resume_skills
+        if _canonical_skill(skill) not in resume_skills
     ]
     skill_score = (
         100 * len(matched_skills) / len(required_skills)

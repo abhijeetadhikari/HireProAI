@@ -8,7 +8,12 @@ import streamlit as st
 from extract import assess_extracted_text, extract_text_from_file
 from exports import build_csv_export, build_pdf_export
 from pipeline import HiringPipeline
-from scoring import calculate_final_score, find_skill_evidence, score_candidate
+from scoring import (
+    calculate_final_score,
+    find_skill_evidence,
+    score_candidate,
+    skills_equivalent,
+)
 
 # -------------------------------------------------
 # PAGE CONFIG
@@ -94,6 +99,18 @@ def process_resume_file(file_info):
         "resume_data": resume_data,
         "extraction_warning": extraction_warning,
     }
+
+
+def parse_skill_text(value):
+    skills = []
+    for item in re.split(r"[\n,]", value):
+        skill = item.strip()
+        if skill and not any(
+            skills_equivalent(skill, existing_skill)
+            for existing_skill in skills
+        ):
+            skills.append(skill)
+    return skills
 
 
 # -------------------------------------------------
@@ -260,6 +277,7 @@ if st.session_state.pending_review:
             "Required skills (one per line)",
             key="review_required_skills",
         )
+        review_required_skills = parse_skill_text(required_skills_text)
         min_experience = st.number_input(
             "Minimum experience (years)",
             min_value=0.0,
@@ -272,6 +290,7 @@ if st.session_state.pending_review:
         )
 
         st.markdown("#### Candidate details")
+        skill_suggestions = {}
         for index, candidate in enumerate(pending["candidates"], 1):
             candidate_id = candidate["candidate_id"]
             st.markdown(f"**{index}. {candidate['source_file']}**")
@@ -279,10 +298,41 @@ if st.session_state.pending_review:
                 "Candidate name",
                 key=f"review_name_{candidate_id}",
             )
-            st.text_area(
+            candidate_skills_text = st.text_area(
                 "Extracted skills (one per line)",
                 key=f"review_skills_{candidate_id}",
             )
+            current_candidate_skills = parse_skill_text(candidate_skills_text)
+            candidate_suggestions = []
+            for skill_index, required_skill in enumerate(review_required_skills):
+                if any(
+                    skills_equivalent(required_skill, candidate_skill)
+                    for candidate_skill in current_candidate_skills
+                ):
+                    continue
+                evidence = find_skill_evidence(
+                    candidate["resume_text"],
+                    required_skill,
+                )
+                if evidence is None:
+                    continue
+
+                suggestion_key = (
+                    f"review_skill_suggestion_{candidate_id}_"
+                    f"{skill_index}_{required_skill}"
+                )
+                st.caption(
+                    f"Possible evidence for {required_skill}; confirm it if correct. "
+                    "It affects the score only after you confirm."
+                )
+                st.code(evidence)
+                st.checkbox(
+                    f"Confirm {required_skill} from the resume",
+                    key=suggestion_key,
+                )
+                candidate_suggestions.append((required_skill, suggestion_key))
+            skill_suggestions[candidate_id] = candidate_suggestions
+
             st.number_input(
                 "Experience (years)",
                 min_value=0.0,
@@ -333,12 +383,12 @@ if st.session_state.pending_review:
             )
         elif any(
             candidate.get("extraction_warning")
+            and not parse_skill_text(
+                st.session_state[f"review_skills_{candidate['candidate_id']}"]
+            )
             and not any(
-                skill.strip()
-                for skill in re.split(
-                    r"[\n,]",
-                    st.session_state[f"review_skills_{candidate['candidate_id']}"],
-                )
+                st.session_state.get(suggestion_key, False)
+                for _, suggestion_key in skill_suggestions[candidate["candidate_id"]]
             )
             and float(
                 st.session_state[f"review_experience_{candidate['candidate_id']}"]
@@ -355,11 +405,7 @@ if st.session_state.pending_review:
         else:
             reviewed_jd = {
                 "role": role.strip(),
-                "required_skills": list(dict.fromkeys(
-                    skill.strip()
-                    for skill in re.split(r"[\n,]", required_skills_text)
-                    if skill.strip()
-                )),
+                "required_skills": review_required_skills,
                 "min_experience": min_experience,
                 "education_requirement": education_requirement.strip(),
             }
@@ -367,16 +413,20 @@ if st.session_state.pending_review:
             with st.spinner("Calculating advisory scores..."):
                 for candidate in pending["candidates"]:
                     candidate_id = candidate["candidate_id"]
+                    reviewed_skills = parse_skill_text(
+                        st.session_state[f"review_skills_{candidate_id}"]
+                    )
+                    for suggested_skill, suggestion_key in skill_suggestions[
+                        candidate_id
+                    ]:
+                        if st.session_state.get(suggestion_key, False) and not any(
+                            skills_equivalent(suggested_skill, skill)
+                            for skill in reviewed_skills
+                        ):
+                            reviewed_skills.append(suggested_skill)
                     reviewed_resume = {
                         "name": st.session_state[f"review_name_{candidate_id}"].strip(),
-                        "skills": list(dict.fromkeys(
-                            skill.strip()
-                            for skill in re.split(
-                                r"[\n,]",
-                                st.session_state[f"review_skills_{candidate_id}"],
-                            )
-                            if skill.strip()
-                        )),
+                        "skills": reviewed_skills,
                         "experience_years": st.session_state[
                             f"review_experience_{candidate_id}"
                         ],
