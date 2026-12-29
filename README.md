@@ -6,7 +6,7 @@ A recruiter decision-support app built with **Google Gemini 2.5 Flash** and **St
 
 ## 🚀 Features
 
-- 📄 **Resume Parser** — Extracts structured data (Skills, Experience, Education) from PDF/TXT files, processing up to four resumes concurrently. Parsed data is cached in memory by file SHA-256 and model (up to 128 entries) to avoid repeat Gemini calls.
+- 📄 **Resume Parser** — Extracts structured data (Skills, Experience, Education) from PDF/TXT/DOCX files using a four-worker pool for concurrent job-description and resume extraction. Parsed data is cached in memory by file SHA-256 and model (up to 128 entries) to avoid repeat Gemini calls. Empty or suspicious extraction is flagged for manual review; scanned PDFs require OCR.
 - 🎯 **JD Analyzer** — Breaks down job descriptions into required skills and minimum experience.
 - ⚖️ **Deterministic Scorer** — Calculates a weighted score: 60% skills + 30% experience + 10% education. Skill points use exact case-insensitive matches against required skills (0 if none are listed); experience points scale to the stated minimum and cap at 100% (100 if no minimum is stated); education points are awarded only when an explicitly required degree level is recognized and met. With no explicit education requirement, education contributes 0. The score breakdown and education explanation appear in the UI and downloads.
 - 👥 **Human Review** — Review and edit extracted job criteria and candidate details before scoring. Skill results show matching resume excerpts when found; a required skill not found in the text is not proof that a candidate lacks it.
@@ -24,7 +24,8 @@ A recruiter decision-support app built with **Google Gemini 2.5 Flash** and **St
 | [Streamlit](https://streamlit.io/) | Web UI & Dashboard |
 | [Google Gemini 2.5 Flash](https://ai.google.dev/) | LLM powering extraction and reasoning |
 | [Pydantic](https://docs.pydantic.dev/) | Structured data validation |
-| [PyPDF2](https://pypdf2.readthedocs.io/) | PDF text extraction engine |
+| [pdfplumber](https://github.com/jsvine/pdfplumber) | Layout-aware PDF text extraction |
+| [python-docx](https://python-docx.readthedocs.io/) | DOCX text extraction |
 | [ReportLab](https://www.reportlab.com/) | PDF report generation |
 
 ---

@@ -5,7 +5,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from dotenv import load_dotenv
 from uuid import uuid4
 import streamlit as st
-from extract import extract_text_from_file
+from extract import assess_extracted_text, extract_text_from_file
 from exports import build_csv_export, build_pdf_export
 from pipeline import HiringPipeline
 from scoring import calculate_final_score, find_skill_evidence, score_candidate
@@ -72,17 +72,27 @@ def get_cached_summary(candidate, key, prompt):
 def process_resume_file(file_info):
     resume_text = extract_text_from_file(
         file_info["content"],
-        file_info["content_type"],
+        file_info["file_name"],
     )
-    resume_data = pipeline.extract_resume_for_file(
-        file_info["file_hash"],
-        resume_text,
-    )
+    extraction_warning = assess_extracted_text(resume_text)
+    if extraction_warning:
+        resume_data = {
+            "name": "",
+            "skills": [],
+            "experience_years": 0.0,
+            "education": "",
+        }
+    else:
+        resume_data = pipeline.extract_resume_for_file(
+            file_info["file_hash"],
+            resume_text,
+        )
     return {
         "candidate_id": file_info["candidate_id"],
         "source_file": file_info["file_name"],
         "resume_text": resume_text,
         "resume_data": resume_data,
+        "extraction_warning": extraction_warning,
     }
 
 
@@ -103,8 +113,8 @@ if "pending_review" not in st.session_state:
     st.session_state.pending_review = None
 
 uploaded_files = st.file_uploader(
-    "Upload Resume Files (PDF or TXT)",
-    type=["pdf", "txt"],
+    "Upload Resume Files (PDF, TXT, or DOCX)",
+    type=["pdf", "txt", "docx"],
     accept_multiple_files=True,
     disabled=bool(st.session_state.pending_review),
 )
@@ -133,7 +143,6 @@ if st.button(
             file_info_list.append({
                 "candidate_id": uuid4().hex,
                 "file_name": file.name,
-                "content_type": file.type,
                 "content": file_content,
                 "file_hash": hashlib.sha256(file_content).hexdigest(),
             })
@@ -237,6 +246,12 @@ if st.session_state.pending_review:
     for candidate in pending["candidates"]:
         with st.expander(f"Original resume — {candidate['source_file']}"):
             st.text(candidate["resume_text"])
+        if candidate.get("extraction_warning"):
+            st.warning(
+                f"{candidate['extraction_warning']} AI extraction was skipped "
+                "for this file."
+            )
+            st.text(f"File flagged: {candidate['source_file']}")
 
     with st.form("human_review"):
         st.markdown("#### Job criteria")
@@ -278,6 +293,12 @@ if st.session_state.pending_review:
                 "Education",
                 key=f"review_education_{candidate_id}",
             )
+            if candidate.get("extraction_warning"):
+                st.checkbox(
+                    "I checked the original file and manually verified or corrected "
+                    "these candidate details.",
+                    key=f"review_extraction_ack_{candidate_id}",
+                )
 
         review_acknowledged = st.checkbox(
             "I reviewed the source resumes and job criteria, and understand "
@@ -298,6 +319,39 @@ if st.session_state.pending_review:
             for candidate in pending["candidates"]
         ):
             st.error("Each candidate must have a name before calculating scores.")
+        elif any(
+            candidate.get("extraction_warning")
+            and not st.session_state.get(
+                f"review_extraction_ack_{candidate['candidate_id']}",
+                False,
+            )
+            for candidate in pending["candidates"]
+        ):
+            st.error(
+                "Manually verify and confirm the candidate details for each file "
+                "with an extraction warning before scoring."
+            )
+        elif any(
+            candidate.get("extraction_warning")
+            and not any(
+                skill.strip()
+                for skill in re.split(
+                    r"[\n,]",
+                    st.session_state[f"review_skills_{candidate['candidate_id']}"],
+                )
+            )
+            and float(
+                st.session_state[f"review_experience_{candidate['candidate_id']}"]
+            ) <= 0
+            and not st.session_state[
+                f"review_education_{candidate['candidate_id']}"
+            ].strip()
+            for candidate in pending["candidates"]
+        ):
+            st.error(
+                "Add reviewed skills, experience, or education for each file with "
+                "an extraction warning before scoring."
+            )
         else:
             reviewed_jd = {
                 "role": role.strip(),

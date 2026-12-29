@@ -2,6 +2,7 @@ streamlit
 langchain-google-genai
 pydantic
 python-dotenv
-PyPDF2
+pdfplumber<0.11.11
+python-docx
 reportlab<5
 reportlab

@@ -156,6 +156,82 @@ class HumanReviewUiTests(unittest.TestCase):
             else:
                 os.environ["GOOGLE_API_KEY"] = previous_api_key
 
+    def test_suspicious_extraction_requires_manual_review_before_scoring(self):
+        previous_api_key = os.environ.get("GOOGLE_API_KEY")
+        os.environ["GOOGLE_API_KEY"] = "ui-test-placeholder"
+        try:
+            candidate_id = "unreadable-resume-test"
+            app = AppTest.from_file(
+                str(Path(__file__).resolve().parents[1] / "app.py"),
+                default_timeout=20,
+            ).run()
+            app.session_state["pending_review"] = {
+                "candidates": [{
+                    "candidate_id": candidate_id,
+                    "source_file": "scanned.pdf",
+                    "resume_text": "",
+                    "resume_data": {
+                        "name": "",
+                        "skills": [],
+                        "experience_years": 0.0,
+                        "education": "",
+                    },
+                    "extraction_warning": "No text could be extracted.",
+                }],
+                "jd_data": {
+                    "role": "Engineer",
+                    "required_skills": ["Python"],
+                    "min_experience": 3.0,
+                    "education_requirement": "",
+                },
+            }
+            app.session_state["review_role"] = "Engineer"
+            app.session_state["review_required_skills"] = "Python"
+            app.session_state["review_min_experience"] = 3.0
+            app.session_state["review_education_requirement"] = ""
+            app.session_state["review_acknowledgement"] = True
+            app.session_state[f"review_name_{candidate_id}"] = "Sample Candidate"
+            app.session_state[f"review_skills_{candidate_id}"] = ""
+            app.session_state[f"review_experience_{candidate_id}"] = 0.0
+            app.session_state[f"review_education_{candidate_id}"] = ""
+            app.run()
+
+            self.assertTrue(any(
+                "No text could be extracted" in warning.value
+                for warning in app.warning
+            ))
+            submit = next(
+                button for button in app.button
+                if button.label == "Confirm review and calculate advisory scores"
+            )
+            submit.click().run()
+            self.assertEqual(
+                [error.value for error in app.error],
+                [
+                    "Manually verify and confirm the candidate details for each file "
+                    "with an extraction warning before scoring."
+                ],
+            )
+            self.assertIsNone(app.session_state["ranked_candidates"])
+
+            app.session_state[f"review_extraction_ack_{candidate_id}"] = True
+            app.session_state[f"review_skills_{candidate_id}"] = "Python"
+            app.run()
+            submit = next(
+                button for button in app.button
+                if button.label == "Confirm review and calculate advisory scores"
+            )
+            submit.click().run()
+            self.assertEqual(
+                app.session_state["ranked_candidates"][0]["resume_data"]["skills"],
+                ["Python"],
+            )
+        finally:
+            if previous_api_key is None:
+                os.environ.pop("GOOGLE_API_KEY", None)
+            else:
+                os.environ["GOOGLE_API_KEY"] = previous_api_key
+
 
 if __name__ == "__main__":
     unittest.main()
