@@ -57,7 +57,7 @@ HireProAI/
 │
 ├── app.py               # Streamlit UI and session state
 ├── pipeline.py          # LLM extraction and on-demand generation
-├── extract.py           # PDF and TXT text extraction
+├── extract.py           # PDF, DOCX, and TXT text extraction
 ├── scoring.py           # Deterministic candidate scoring
 ├── exports.py           # CSV and PDF report generation
 ├── requirements.txt     # Python dependencies

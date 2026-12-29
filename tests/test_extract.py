@@ -4,7 +4,12 @@ import unittest
 from docx import Document
 from reportlab.pdfgen import canvas
 
-from extract import assess_extracted_text, extract_text_from_file
+from extract import (
+    assess_extracted_text,
+    extract_text_from_file,
+    process_uploaded_resume,
+    split_processed_resumes,
+)
 
 
 class ResumeTextExtractionTests(unittest.TestCase):
@@ -46,6 +51,79 @@ class ResumeTextExtractionTests(unittest.TestCase):
         self.assertIsNone(assess_extracted_text(
             "Jordan Sample is a Python developer with five years of experience."
         ))
+
+    def _file_info(self, content, file_name, candidate_id="candidate-1"):
+        return {
+            "candidate_id": candidate_id,
+            "file_name": file_name,
+            "content": content,
+            "file_hash": "hash-1",
+        }
+
+    def test_unreadable_file_is_a_batch_failure_not_an_exception(self):
+        result = process_uploaded_resume(
+            self._file_info(b"not-a-resume", "resume.xyz"),
+            lambda file_hash, resume_text: self.fail("LLM should not run"),
+        )
+
+        self.assertIn("Unsupported resume file type", result["extraction_error"])
+        self.assertEqual(result["source_file"], "resume.xyz")
+        self.assertEqual(result["resume_data"]["name"], "")
+
+    def test_llm_failure_keeps_resume_text_for_manual_review(self):
+        resume_text = (
+            "Jordan Sample is a Python developer with five years of experience."
+        )
+
+        def fail_extract(file_hash, text):
+            self.assertEqual(text, resume_text)
+            raise RuntimeError("model unavailable")
+
+        result = process_uploaded_resume(
+            self._file_info(resume_text.encode("utf-8"), "resume.txt"),
+            fail_extract,
+        )
+
+        self.assertIsNone(result["extraction_error"])
+        self.assertIn("AI extraction failed", result["extraction_warning"])
+        self.assertIn("model unavailable", result["extraction_warning"])
+        self.assertEqual(result["resume_text"], resume_text)
+        self.assertEqual(result["resume_data"]["skills"], [])
+
+    def test_successful_extraction_calls_llm(self):
+        resume_text = (
+            "Jordan Sample is a Python developer with five years of experience."
+        )
+        extracted = {
+            "name": "Jordan Sample",
+            "skills": ["Python"],
+            "experience_years": 5.0,
+            "education": "B.S.",
+        }
+
+        result = process_uploaded_resume(
+            self._file_info(resume_text.encode("utf-8"), "resume.txt"),
+            lambda file_hash, text: extracted,
+        )
+
+        self.assertIsNone(result["extraction_error"])
+        self.assertIsNone(result["extraction_warning"])
+        self.assertEqual(result["resume_data"], extracted)
+
+    def test_split_processed_resumes_keeps_successes_and_lists_failures(self):
+        successes, failures = split_processed_resumes([
+            {
+                "source_file": "good.txt",
+                "extraction_error": None,
+            },
+            {
+                "source_file": "bad.xyz",
+                "extraction_error": "Unsupported resume file type: .xyz",
+            },
+        ])
+
+        self.assertEqual([item["source_file"] for item in successes], ["good.txt"])
+        self.assertEqual([item["source_file"] for item in failures], ["bad.xyz"])
 
 
 if __name__ == "__main__":

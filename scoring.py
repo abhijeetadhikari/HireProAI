@@ -66,7 +66,8 @@ def find_skill_evidence(resume_text: str, skill: str) -> Optional[str]:
     for variant in _skill_variants(skill):
         pattern = re.escape(variant)
         if variant[0].isalnum():
-            pattern = r"(?<!\w)" + pattern
+            # Treat "." as part of dotted names so "js" does not match "React.js".
+            pattern = r"(?<![\w.])" + pattern
         if variant[-1].isalnum():
             pattern += r"(?!\w)"
         match = re.search(pattern, resume_text, flags=re.IGNORECASE)

@@ -5,7 +5,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from dotenv import load_dotenv
 from uuid import uuid4
 import streamlit as st
-from extract import assess_extracted_text, extract_text_from_file
+from extract import process_uploaded_resume, split_processed_resumes
 from exports import build_csv_export, build_pdf_export
 from pipeline import HiringPipeline
 from scoring import (
@@ -75,30 +75,10 @@ def get_cached_summary(candidate, key, prompt):
 
 
 def process_resume_file(file_info):
-    resume_text = extract_text_from_file(
-        file_info["content"],
-        file_info["file_name"],
+    return process_uploaded_resume(
+        file_info,
+        pipeline.extract_resume_for_file,
     )
-    extraction_warning = assess_extracted_text(resume_text)
-    if extraction_warning:
-        resume_data = {
-            "name": "",
-            "skills": [],
-            "experience_years": 0.0,
-            "education": "",
-        }
-    else:
-        resume_data = pipeline.extract_resume_for_file(
-            file_info["file_hash"],
-            resume_text,
-        )
-    return {
-        "candidate_id": file_info["candidate_id"],
-        "source_file": file_info["file_name"],
-        "resume_text": resume_text,
-        "resume_data": resume_data,
-        "extraction_warning": extraction_warning,
-    }
 
 
 def parse_skill_text(value):
@@ -168,6 +148,7 @@ if st.button(
         progress_details = st.empty()
         completed_file_names = []
         extracted_jd = None
+        jd_error = None
         pending_candidates_by_index = [None] * len(file_info_list)
 
         with ThreadPoolExecutor(
@@ -188,23 +169,19 @@ if st.button(
                     try:
                         extracted_jd = future.result()
                     except Exception as error:
-                        st.error(f"Could not analyze the job description: {error}")
-                        raise
-                    progress_details.text(
-                        f"Job description analyzed. Parsed {completed_resumes} of "
-                        f"{len(file_info_list)} resumes."
-                    )
+                        jd_error = error
+                        st.error(
+                            f"Could not analyze the job description: {error}"
+                        )
+                    else:
+                        progress_details.text(
+                            f"Job description analyzed. Parsed {completed_resumes} of "
+                            f"{len(file_info_list)} resumes."
+                        )
                     continue
 
                 index, file_info = resume_futures[future]
-                try:
-                    candidate = future.result()
-                except Exception as error:
-                    st.error(
-                        f"Could not process {file_info['file_name']}: {error}"
-                    )
-                    raise
-
+                candidate = future.result()
                 pending_candidates_by_index[index] = candidate
                 completed_resumes += 1
                 completed_file_names.append(file_info["file_name"])
@@ -219,7 +196,21 @@ if st.button(
                     "Completed: " + ", ".join(completed_file_names)
                 )
 
-        pending_candidates = pending_candidates_by_index
+        pending_candidates, extraction_failures = split_processed_resumes(
+            pending_candidates_by_index
+        )
+        if jd_error is not None:
+            st.stop()
+        if not pending_candidates:
+            st.error(
+                "No resumes could be processed. Fix the files below and try again."
+            )
+            for failure in extraction_failures:
+                st.error(
+                    f"{failure['source_file']}: {failure['extraction_error']}"
+                )
+            st.stop()
+
         for candidate in pending_candidates:
             extracted_resume = candidate["resume_data"]
             candidate_id = candidate["candidate_id"]
@@ -235,6 +226,7 @@ if st.button(
         st.session_state.pending_review = {
             "candidates": pending_candidates,
             "jd_data": extracted_jd,
+            "extraction_failures": extraction_failures,
         }
         st.session_state.ranked_candidates = None
         st.session_state.review_role = extracted_jd["role"]
@@ -260,6 +252,10 @@ if st.session_state.pending_review:
         st.rerun()
 
     pending = st.session_state.pending_review
+    for failure in pending.get("extraction_failures", []):
+        st.error(
+            f"Skipped {failure['source_file']}: {failure['extraction_error']}"
+        )
     for candidate in pending["candidates"]:
         with st.expander(f"Original resume — {candidate['source_file']}"):
             st.text(candidate["resume_text"])

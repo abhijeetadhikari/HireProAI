@@ -108,6 +108,18 @@ class CandidateScoringTests(unittest.TestCase):
             source,
         )
 
+    def test_javascript_alias_does_not_match_dotted_js_names(self):
+        self.assertIsNone(
+            find_skill_evidence("Built interfaces with React.js", "JavaScript")
+        )
+        self.assertIsNone(
+            find_skill_evidence("Deployed services on Node.js", "JavaScript")
+        )
+        self.assertEqual(
+            find_skill_evidence("Automated tasks with JS.", "JavaScript"),
+            "Automated tasks with JS.",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -310,6 +310,64 @@ class HumanReviewUiTests(unittest.TestCase):
             else:
                 os.environ["GOOGLE_API_KEY"] = previous_api_key
 
+    def test_review_lists_skipped_files_and_keeps_successful_candidates(self):
+        previous_api_key = os.environ.get("GOOGLE_API_KEY")
+        os.environ["GOOGLE_API_KEY"] = "ui-test-placeholder"
+        try:
+            candidate_id = "kept-candidate"
+            app = AppTest.from_file(
+                str(Path(__file__).resolve().parents[1] / "app.py"),
+                default_timeout=20,
+            ).run()
+            app.session_state["pending_review"] = {
+                "candidates": [{
+                    "candidate_id": candidate_id,
+                    "source_file": "good.txt",
+                    "resume_text": "Python developer with 5 years experience.",
+                    "resume_data": {
+                        "name": "Sample Candidate",
+                        "skills": ["Python"],
+                        "experience_years": 5.0,
+                        "education": "B.S.",
+                    },
+                }],
+                "jd_data": {
+                    "role": "Engineer",
+                    "required_skills": ["Python"],
+                    "min_experience": 3.0,
+                    "education_requirement": "",
+                },
+                "extraction_failures": [{
+                    "source_file": "corrupt.pdf",
+                    "extraction_error": "No /Root object! - Is this really a PDF?",
+                }],
+            }
+            app.session_state["review_role"] = "Engineer"
+            app.session_state["review_required_skills"] = "Python"
+            app.session_state["review_min_experience"] = 3.0
+            app.session_state["review_education_requirement"] = ""
+            app.session_state["review_acknowledgement"] = False
+            app.session_state[f"review_name_{candidate_id}"] = "Sample Candidate"
+            app.session_state[f"review_skills_{candidate_id}"] = "Python"
+            app.session_state[f"review_experience_{candidate_id}"] = 5.0
+            app.session_state[f"review_education_{candidate_id}"] = "B.S."
+            app.run()
+
+            self.assertTrue(any(
+                "Skipped corrupt.pdf" in error.value
+                and "Is this really a PDF?" in error.value
+                for error in app.error
+            ))
+            self.assertTrue(any(
+                "good.txt" in markdown.value
+                for markdown in app.markdown
+            ))
+        finally:
+            if previous_api_key is None:
+                os.environ.pop("GOOGLE_API_KEY", None)
+            else:
+                os.environ["GOOGLE_API_KEY"] = previous_api_key
+
 
 if __name__ == "__main__":
     unittest.main()
